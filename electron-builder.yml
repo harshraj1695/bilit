@@ -1,0 +1,22 @@
+appId: com.lalitapos.desktop
+productName: Lalita POS
+asar: true
+directories:
+  output: release
+files:
+  - dist/**/*
+  - package.json
+asarUnpack:
+  - "**/*.node"
+win:
+  target:
+    - target: nsis
+      arch: [x64]
+  artifactName: LalitaPOS-Setup-${version}-${arch}.${ext}
+nsis:
+  oneClick: false
+  allowToChangeInstallationDirectory: true
+  deleteAppDataOnUninstall: false
+linux:
+  target: AppImage
+  category: Office

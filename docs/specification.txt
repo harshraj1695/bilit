@@ -1,0 +1,288 @@
+Footwear POS — Codex implementation specification
+Working product name: Lalita POS (configurable branding; do not hardcode the shop name)
+Target: Windows 10/11 x64 application; develop on Linux; build Windows installer with GitHub Actions.
+Primary example: Shri Radhe Charan Paduka — A unit of Lalita and Sons.
+Version: 1.0 specification — 28 December 2026
+Codex: Implement this specification as a real, production-quality desktop application. Do not build a static mockup, a browser-only website, or a placeholder dashboard. Work in incremental milestones, keep the repo runnable, test the actual business rules, and document all outstanding limitations. Do not claim that a hardware printer, installer, or cloud service has been tested unless it has actually been tested.
+
+1. Product objectives and scope
+Build an offline-first, configurable billing and inventory system optimized for retail footwear stores:
+- Fast sales, including barcode scanning, product/size/color lookup, discounting, customer details, payment recording, and receipt generation.
+- Inventory management by product model, size, size system, color, and unique SKU/barcode, including stock inward, adjustments, low stock and supplier tracking.
+- Generate and print barcode stickers for inventory, individually or in batches.
+- Print sales bills on different paper sizes, including thermal rolls, portable/mobile printers supported by Windows, and ordinary A4/A5 printers; export PDF.
+- An admin account configures its own shop's identity, invoice and label templates, tax settings, reporting and staff. A restricted biller account can create and print sales bills, search available inventory, and perform only explicitly authorized operations.
+- Multiple shop/admin accounts and their independent staff accounts on the same PC; log out and log into another account without changing Windows users.
+- Local, private data storage; XLSX workbook snapshots for viewing, sharing, and cloud-folder backup, plus restore-capable database backups.
+- Modern, easy-to-use, accessible desktop UI, fully functional without internet.
+- Deliver a cross-platform development experience on Ubuntu and a Windows x64 NSIS installer via GitHub Actions.
+Non-goals for the first version
+No multi-PC real-time synchronization, no cloud server or paid SaaS requirement, no payment gateway, no automatic GST filing, no autonomous taxation-rate lookup, and no guarantee of universal hardware compatibility. UPI/card/cash payments are recorded manually, not verified by a payment provider. No connection to the separate customer loyalty program in v1. Leave clean extension points.
+2. Stack and architecture
+Layer	Technology
+Shell	Electron, supported stable version pinned
+Frontend	React, TypeScript strict mode, Vite
+UI	Tailwind CSS, shadcn/ui, Lucide icons, accessible components
+Data fetching	TanStack Query over typed IPC; Zustand or React context for ephemeral UI/cart state only
+Validation	Zod shared schemas, strict server-side validation
+Main process	Electron main, TypeScript application services/use cases
+Persistence	SQLite via better-sqlite3, SQL migrations, foreign keys, transactions, WAL, busy timeout
+Auth	Local accounts, Argon2id password hashing; maintain auth exclusively in main process
+Excel	ExcelJS; rich structured workbooks with immutable snapshots
+Barcodes	bwip-js, Code 128 standard for internal SKUs; EAN-13 validation for manufacturer-supplied codes
+Charts	Recharts
+Print/PDF	Electron hidden print windows, native OS print dialog/spooler, PDF renderer
+Testing	Vitest, Testing Library, Playwright Electron smoke/workflow tests
+Package	electron-builder, NSIS (Windows), AppImage (optional Linux)
+CI	GitHub Actions Linux checks and Windows-native packaging/testing
+Package manager	npm, committed lockfile, npm ci; use currently supported compatible versions
+Architecture:
+React renderer: login, POS, inventory, barcode designer, admin, reports
+              |
+              | typed contextBridge IPC; no direct Node access
+              v
+Electron main: session + authorization + domain application services
+              |
+              +--> repositories --> SQLite (business-scoped)
+              +--> print service --> Windows printer driver / Linux CUPS
+              +--> PDF rendering --> user-selected export
+              +--> workbook exporter --> XLSX snapshots
+              +--> backup service --> consistent DB copies + retention
+                                          |
+                                          v
+                      user-selected local or cloud-synced backup folder
+                      (OneDrive, Google Drive desktop, Dropbox, etc.)
+No renderer access to arbitrary filesystem, shell, SQL, printer commands or direct IPC primitives. No local HTTP server necessary. IPC calls are explicitly allowlisted and schema-validated. Use sandboxed renderer, contextIsolation, nodeIntegration disabled, CSP, local bundled assets; restrict navigation and external URL handling. Keep sensitive values out of logs.
+
+Use one app instance lock. SQLite lives in app.getPath('userData') on the local disk, NEVER inside a live cloud-sync folder. Use distinct app ID, application data dir and database for development/test versus production. Keep native modules rebuilt for the packaged Electron ABI on each platform. Do not package developer data or credentials.
+3. Accounts, permissions, and same-PC switching
+First launch: welcome screen, create first shop + owner admin, configure business profile, optional printer setup, optional inventory import. Do not ship default passwords. Enforce secure passwords, local lockout/backoff, unique usernames within a business. A local installation-level owner can create additional independent shops and their first admin; other admins cannot see or manage unrelated shops. A separate business code/identifier or login selector disambiguates duplicate usernames. The installation owner is the device administrator, not a global shop cashier. For production first launch, do not activate sample data; offer a separate clearly isolated demo database.
+Capability	Installation owner	Shop admin	Biller
+Add another independent shop	Yes	No	No
+Access a business	Only if assigned or explicitly authorized in setup/recovery	Own only	Assigned only
+Create/edit users, roles, password resets	Device setup/recovery with authorization	Own shop only	No
+Edit shop identity/tax/template	If assigned as admin	Yes	No
+Add/import inventory, purchase stock, adjust stock	If assigned as admin	Yes	No
+Print inventory barcode labels	If assigned as admin	Yes	No by default
+Search in-stock products	If assigned	Yes	Yes
+Create valid sales invoices and print	If assigned	Yes	Yes
+Print/reprint permitted invoices	If assigned	Yes	Own invoices/current permitted scope only
+Discount beyond configured threshold	If assigned as admin	Yes	No; admin approval required
+Refund, exchange, void/correct finalized sales	If assigned as admin	Yes	No by default
+See purchase cost, profit, reports, XLSX	If assigned as admin	Yes	No
+Configure backups, restore	Authorized local owner and/or scoped admin	Scoped backup/export, restore with explicit authorization	No
+Login screen: select shop (or enter shop code), username, password, optional show password, keyboard access. After login, sidebar/menu and route access reflect actual permissions. Session contains userId, businessId, role and unique session generation, resides in main process. Every operation checks session and scope; never trust role/user/business values submitted by renderer. Every business-owned DB row uses businessId, cross-business references are constrained. Renderer must fully reset caches, forms, cart, temp print objects, timers and results on logout/account switch. Pending operations must be canceled safely or tied to their originating session and business. Authenticated user can lock screen; configurable idle locking. On logout prompt about unsaved cart; optional held carts scoped to business and creator, no silent transfer. App restart defaults to logged-out, not permanent session. Admin password reset flow and owner recovery should be documented; don't use hidden master credentials. Store recovery code securely hashed if recovery feature is implemented.
+
+Important: local account isolation is application-level access control, not protection from a malicious person with unrestricted operating-system administrator/file access. Use OS permissions, Windows disk encryption where available, and a secure backup location.
+4. Major functional modules
+4.1 POS / billing
+- Large, keyboard-friendly sales workspace with barcode/search field, product results, current cart, totals, and checkout.
+- USB/HID scanner treated as keyboard input (scanner Enter suffix), manual code input, SKU/name/brand lookup, autocomplete. No barcode-scanner SDK required for basic HID scanners.
+- Search exact variant by barcode. Same model in different sizes/colors is a different sellable variant. Display size, color, brand, SKU, stock. Warn and block overselling by default.
+- Add line or increment quantity; edit quantity, permitted discount and optionally select authorized price rule. Support percent or fixed rupee discount, line and order discounts, deterministic proportional allocation, limit checks and audit reason.
+- Retail default selling price and optional MRP; do not confuse purchase price, MRP and selling price. Optional price override admin-only or permission-bound.
+- Customer optional for ordinary walk-in sale; capture name/mobile, address or GSTIN where needed for invoice/customer type. Provide customer search and safe privacy controls.
+- Cash, UPI, card, other, and split payment; record reference optional, tender/change for cash. Validate sum equals payable, no storage of card details.
+- Hold/resume carts, cancel draft, recent invoices with authorized search. Held carts do not reserve inventory unless a dedicated reservation system is implemented.
+- Checkout atomic transaction: validate stock and authorization, allocate invoice number, save invoice, items, payments, inventory movements and audit entry. Use idempotency key so double-click/crash/retry cannot duplicate sale. No network dependency.
+- After committed sale, print selected receipt or show preview/export PDF. Print failure must never undo sale or produce another invoice; allow reprint of original with reprint indicator when configured and audit event.
+- Finalized invoices immutable. Correct via authorized credit note/return/refund or explicit void workflow with audit and inventory reversal; never delete history or reuse invoice numbers.
+- Full or partial return/exchange against original sale, verify remaining refundable quantity, refund amount reflects original discount and tax, return item to sellable or damaged stock as chosen, transaction and audit. Exchange modeled as return/credit + new sale with difference/payment settled explicitly.
+- Daily sales summary and cashier shift start/end with optional cash reconciliation (opening cash, actual cash, expected cash, differences).
+4.2 Inventory and footwear catalog
+- Product fields: model/style/article number, name, brand, category (sports, casual, formal, sandals, slippers, kids etc. editable), gender/segment optional, description, product image optional, HSN, tax profile, default MRP and selling price, preferred supplier.
+- Variant fields: size system (UK/India, EU, US, CM or custom); size label (supports decimals, ranges or text), color, unique SKU, unique internal barcode, optional manufacturer barcode, purchase cost, selling price, MRP, reorder point, active status.
+- Admin can create variants with a size run and colors in one matrix, choose per-variant pricing and opening stock; generate unique codes in a transaction, avoid duplicates. Allow scanning a manufacturer barcode; preserve existing code when editing unrelated information.
+- Product list and inventory table support search, filters, sortable columns, stock status, bulk actions, size matrix and stock totals.
+- Stock inward with supplier, reference/optional purchase invoice, quantities and costs; optional batch notes. Record dated stock movements. Purchase-cost valuation policy (weighted average for v1), clearly document rounding; snapshot cost on each sale for historical margin.
+- Stock adjustment requires reason, user and timestamp, with stocktake flow; inactive products hidden from sales but history preserved. Block negative stock unless a clearly audited, explicit admin policy is later approved.
+- Supplier directory and purchase history; low stock threshold per variant; manual stock transfers are not necessary for single-location v1.
+- XLSX import wizard: downloadable template, mapping/preview, validation, report row-level errors, import in transaction, no silent overwrite; idempotency or explicit update mode for repeat imports.
+4.3 Barcode generation and label printing
+- Generate one Code 128 barcode per sellable variant with unique, stable value; use business-local database uniqueness and scanner compatibility. Generate EAN-13 only from valid assigned numbers; never invent globally registered GTINs.
+- Print individually or select products/variants and batch labels. Default count selectable (one per item in stock or manual). Preview label layout, size, quantity, page yield, printer selection.
+- Label designer: select presets or enter custom physical width/height in mm, gap, margins, orientation, DPI hint, text position, font size, barcode height, human-readable code, shop name, product/model, brand, size, color, MRP/sale price fields. Presets editable and per shop.
+- Example presets: 25x15 mm, 30x20, 40x25, 50x25, 50x30, 58x40, 60x40, 75x50, 100x50, A4 multi-label grid. All presets validate actual printable area; custom size within printer/driver bounds; these are design presets, not claims that every printer supports them.
+- A4 sticker sheet mode: dimensions, rows/columns, margins, horizontal/vertical pitch, start position, optional crop boundaries for ordinary office printer.
+- Generate SVG barcode as scalable vector when supported; use compatible raster fallback with proper quiet zones and sufficient DPI; test real scanner readability. Export label PDF including page sizes, not a screenshot.
+- Printer test label and alignment/calibration offsets; no fake print success.
+4.4 Bills, receipt designer, print management
+- Print templates per business: receipt layouts with shop name, logo, address, phone, GSTIN if registered, website optional, invoice title/number/date, cashier, customer details as needed, items (name, variant, quantity, rate, discount, tax fields as applicable), total, payment method, rounding and footer/return policy; configurable optional fields.
+- Separate types: thermal receipt, full tax invoice, credit note and barcode labels. Invoice legal fields cannot be hidden when required; compact receipt can use a separate allowed format where applicable. Provide print preview.
+- Built-in bill presets 48/50/58/60/76/80/100/110 mm roll widths where printer supports, with actual printable width distinct from roll width; A6, A5, A4, Letter, custom page dimensions. Portrait/landscape and safe margins, dynamic receipt length, automatic page breaks for sheet paper, repeating table headers where needed.
+- Support thermal/receipt printer, label printer, standard inkjet/laser printer, and portable/mobile printers that expose a supported Windows print queue. USB, paired Bluetooth, network/Wi-Fi are connection methods; driver and OS determine support. No universal Bluetooth printer or raw protocol guarantee.
+- Windows/Linux list installed printers using Electron's getPrintersAsync; select separate default bill/label printer, show recognized printer name/status if available. Print through a hidden local window and Electron print options (paper size, margins, silent, system device name). Use OS dialog for unsupported custom features or user choice. The driver may restrict media size, cutter, orientation or silent mode. Provide configurable calibration/scaling; disable scaling where possible, avoid clipped output.
+- Optional vendor-specific/raw protocol adapters as separate later modules only for verified hardware. No hardcoded ESC/POS commands to arbitrary devices. ESC/POS is not a universal label-printer language. Don't hardcode a TYSSO device. User's existing TYSSO PRP-080II can be tried if Windows exposes a working compatible driver; old driver may fail on Windows 11.
+- Print test page, test label, normal print, silent quick print after setup, reprint, PDF export, print history status submitted/failed/canceled (spool submission is not proof of physical paper output).
+- Template settings are structured JSON with typed validated tokens; do not allow arbitrary HTML/JS in templates. Safe user-selected logo import, stored locally per business. Use dedicated print CSS/renderers, not screenshots of UI.
+5. GST and currency calculation
+- Currency INR; store amounts as INTEGER paise and quantities as validated integers (pairs). Rates as integer basis points or other deterministic fixed precision. No floating-point money. Explicit rounding policy and unit/invoice rounding tests.
+- Configurable business mode (GST-registered regular tax invoice, non-GST billing, applicable alternative if configured after review); don't claim every mode legally suits every shop.
+- GST registered business stores GSTIN, legal/trade name, address and state/state code. Customer GSTIN and place of supply fields where applicable. HSN + tax rule with effective date and optional value-slab criteria; never hardcode footwear tax rates or assume one permanent rate. Admin validates tax settings before use.
+- Inclusive/exclusive tax pricing configurable. Compute taxable value after allocated discounts, CGST/SGST or IGST depending on configured transaction context and legally appropriate place of supply, tax breakdown, grand total and round-off. Model UTGST/cess as extensible components if needed.
+- Invoice sequence per business, financial year and series: unique, consecutive, max 16 characters for GST invoice series as applicable; timezone Asia/Kolkata, fiscal year Apr–Mar. Example FY series format: 26-27/000001. Allocate finalized invoice number only in the sale transaction; retain cancelled/voided numbers and records. Prevent duplicates. Credit notes separate numbering series, link original invoice.
+- Invoice captures immutable seller/customer/address/GSTIN/tax/item/price/discount/HSN snapshots. Later edits do not change history.
+- GST reports: invoice register, B2B/B2C summaries, HSN summary, tax breakdown, credit notes/returns, data export to XLSX. Do not represent an export as filed returns or guaranteed portal-compatible GSTR filing. GST applicability, invoicing requirements, tax rates and export format should be reviewed before real-world use with current rules/CA.
+- Source for invoice particulars: CBIC tax invoice rules https://cbic-gst.gov.in/gst-invoice-rules.html and Rule 46 compilation https://cbic-gst.gov.in/pdf/cgst-rules-18042018.pdf (verify amendments and current notifications).
+6. Data model (logical schema)
+Use UUID IDs, UTC timestamps plus local business fiscal dates, foreign keys, indexes and SQL migration version. Every business-owned row includes business_id; use business-qualified foreign keys or equivalent DB constraints and repository authorization to block cross-business access. Representative tables (add needed constraints; avoid storing derived data inconsistently):
+Table	Key fields
+installation_owners	id, username, password_hash, status, recovery_hash
+businesses	id, code, legal_name, trade_name, address, gstin, state_code, mobile, logo_path, currency, timezone, tax_mode, created_at
+users	id, business_id, username, password_hash, role, active, created_at
+business_settings	business_id, discount_limits, POS preferences, tax rounding policy, etc.
+roles_permissions	business_id, role, permission (optional future custom roles; admin/biller defaults mandatory)
+categories / brands	id, business_id, name, active
+products	id, business_id, category_id, brand_id, article_no, name, hsn, tax_profile_id, description, active
+variants	id, business_id, product_id, sku, barcode, manufacturer_barcode, size_system, size_label, color, mrp_paise, price_paise, cost_paise, reorder_point, active
+stock_balances	business_id, variant_id, quantity, avg_cost_paise
+stock_movements	id, business_id, variant_id, signed_quantity, movement_type, source_id, unit_cost_paise, reason, actor_id, created_at
+suppliers	id, business_id, name, mobile, gstin, address, active
+stock_receipts / stock_receipt_items	id, business_id, supplier_id, reference, date, variant_id, quantity, cost snapshot, actor_id
+customers	id, business_id, name, mobile, gstin, address, state_code, consent/details as required
+tax_profiles / tax_rules	business_id, label, HSN, effective date range, slab boundaries, rates, tax components
+invoice_sequences	business_id, financial_year, series, next_number
+invoices	id, business_id, invoice_no, financial_year, source/draft key, cashier_id, customer/seller snapshots, tax context, totals in paise, status, finalized_at
+invoice_items	id, business_id, invoice_id, variant_id, immutable descriptive/price/HSN/tax/cost snapshots, quantity, gross, discounts, taxable value, tax, net
+invoice_tax_breakdowns	business_id, invoice_item_id, component, rate, amount
+payments	id, business_id, invoice_id, payment_method, amount_paise, reference
+returns / return_items	id, business_id, original invoice linkage, credit note number, quantity, amount, tax, condition, refund method
+held_carts	id, business_id, user_id, items_snapshot, updated_at
+cash_shifts	id, business_id, user_id, opening, closing/actual, timestamps, notes
+printer_profiles	id, business_id, device name, document_kind, media dimensions, orientation, margins, offsets, silent
+print_templates	id, business_id, kind, name, version, schema_json, active
+print_jobs	id, business_id, document reference, printer profile, status, attempts, user_id, timestamp
+backup_history	scope/business_id, created_at, file path, status, checksum, type
+audit_events	id, business_id, actor_id, event_type, entity_id, redacted details, timestamp
+schema_migrations	version, applied_at
+Unique constraints: business code; (business_id, username), (business_id, sku), (business_id, barcode), optional manufacturer barcode uniqueness for non-null codes if used for lookup; (business_id, FY, invoice_no); invoice idempotency key; product variant combination. Index variant search/barcode, invoice date/cashier/status, movements by variant/date. Enforce nonnegative balances if policy forbids oversell. Reconcile ledger and stock balance; derive reports from finalized records, not mutable cart data. Use logically immutable audit records (not tamper-proof against local OS owner).
+7. Excel access and cloud backup
+Excel is a required user-facing data format, but NOT an authoritative live transactional database. A spreadsheet can be locked, overwritten by sync, or partially saved and cannot reliably provide the transactional guarantees needed for billing. Use SQLite as system of record; implement automatic materialized Excel exports after changes.
+- One workbook per business, with worksheets: Business, Products, Variants_Stock, Stock_Movements, Suppliers, Purchases, Purchase_Items, Customers, Sales, Sale_Items, Payments, GST_Summary, HSN_Summary, Returns, Cash_Shifts (if used). Use headers, filters, frozen top row, readable widths, formatted dates/INR values. Keep IDs as text, include export metadata, data schema version, timestamp and business ID. Never export password hashes, recovery codes or secrets; restrict customer PII with admin permission, optional redacted export.
+- Export current workbook manually, auto-export at configurable intervals (e.g., every 15 minutes after changes and on app close if feasible), after daily closing, and on demand. Jobs retriable, background worker, don't block checkout; record last success/failure. Use temp write, atomic rename on supported local filesystem, timestamped versions; handle Excel open/locked files by retaining last good file and writing a new version. Avoid formula injection from imported/user text; write untrusted values as text.
+- Backup settings: browse folder, support any installed cloud provider's local sync directory (OneDrive, Google Drive for desktop, Dropbox etc.) or external drive. No cloud credentials stored; users sign into their provider themselves. Local save success vs cloud upload status must be distinguished; don't claim cloud synchronization unless actually verifiable. Handle offline, low disk, missing folder and file locks. Do not edit the live SQLite file from sync folders.
+- Database backup via SQLite online backup API or equivalent reliable consistent snapshot; NEVER copy an open WAL DB as a bare file. Include necessary local logos/assets, version manifest/checksum, time, business scope and schema version. For full installation backup (includes all shops/accounts), only authorized device owner can perform or restore. Prefer encrypted backup archives for sensitive data using a well-tested library and explicit recovery key/password; ensure key recovery warnings, no homebrew crypto. Shop-admin exports/backups are business-scoped, never leak other shops or password hashes. Excel snapshots contain business data and should be placed in restricted cloud folder; provide warning and explicit opt-in for personal data.
+- Retention default: daily copies for 30 days, weekly copies for 12 weeks, configurable, never delete unrelated user files. Keep last successful version even on export errors. Full restore wizard: warning, authenticated local owner, pre-restore backup, checksum/schema validation, staged database integrity_check, atomic replacement while DB closed, rollback on failure. Business-only restore must import scoped data without deleting another business; implement and test separately, or ship scoped export with full installation restore only clearly labeled. Excel import is catalog/data import, not full-fidelity disaster restore.
+- Never auto-merge Excel/cloud edits. No bidirectional cloud synchronization in v1; require explicit validated import and conflict handling. Excel exports and recoverable database snapshots serve different purposes.
+8. Exemplary UI design brief
+Visual identity: professional premium retail workstation, not a generic admin template. Configurable store identity, logo, accent color; default deep navy/slate, off-white, one accent (emerald/teal), restrained status colors. Light and dark themes, typography clear and bundled offline (e.g. Inter/system fonts with appropriate license), consistent 8px spacing, rounded 10–12px panels, subtle borders/shadows, strong focus rings. Avoid visual noise, giant gradients, unnecessary marketing copy and decorative labels. Icon + text where actions need clarity. Desktop-first 1366x768 and higher; support 1024x768 and high-DPI scaling by scroll/stack, no clipped cart/checkout. Tables with compact comfortable density, sticky headers, search/filters, status labels, pagination/virtualization as needed. Skeleton/empty states, actionable error feedback and confirmation dialogs. Accessible contrast, keyboard navigation, labels and screen-reader names.
+
+Screens:
+1. Welcome/setup and account login/lock: local shop selector, clear brand and minimal form; account switching is explicit.
+2. Admin Dashboard: real metrics for today (sales, invoice count, low stock, optional estimated margin and returns), trend chart, payment distribution, low-stock variants, recent bills and prominent New Sale. Don't show fabricated metrics.
+3. POS: focused sidebar or collapsed rail; search/scan autofocus; two main panels (catalog/search results and cart). Cart shows item, size/color, quantity, price, discounts and totals; payment/checkout prominent and always accessible. Use bottom persistent totals, large actionable buttons, keyboard hints, fast operation without modal overload. Biller lands here.
+4. Inventory: searchable product table; product editor; size/color matrix; stock inward/adjust; import/export; barcode action.
+5. Barcode studio: printer and paper preset sidebar, accurate measured label preview, ordered variants/count, field toggles, bulk print, export PDF, test print.
+6. Sales history: filters (date/number/customer/payment/cashier/status), invoice detail drawer, reprint/export; admin-only correction/return.
+7. Customers and suppliers: searchable list, detail/history with appropriate permissions.
+8. Reports: date range, summary, sales and payment breakdown, stock valuation, GST/HSN and return reporting; real DB queries; CSV/XLSX exports.
+9. Staff/accounts: add user, role, deactivate, reset password, permissions, audit viewing for admin.
+10. Settings: business profile, receipt template designer with live preview, label template, tax configuration, printer profiles/test print, cloud/backup settings, theme, about/version. Restrict by role.
+11. Backup/restore: last successful snapshot, actual destination, retained versions, manual backup and restore steps.
+Interaction targets: scanner-focused sale, Enter adds selected product, shortcuts documented (e.g. F2 scan/search, F4 payment, Ctrl+Enter confirm checkout only when safe), Esc closes dialog, avoid destructive key shortcuts. Checkout prevents double submission. Network/offline status only if relevant; never fake synced status. UI localization-ready, Indian rupee formatting, Indian dates, English v1; Hindi prepared via externalized strings. Design/use real sample footwear catalog in isolated demo mode, not production placeholder data.
+9. Repository layout
+footwear-pos/
+  .github/workflows/
+    ci.yml
+    release.yml
+  src/
+    main/
+      index.ts
+      app/
+      ipc/
+      auth/
+      db/
+        migrations/
+        repositories/
+      services/
+        billing/
+        inventory/
+        barcode/
+        printing/
+        exports/
+        backups/
+        reporting/
+    preload/
+      index.ts
+    renderer/
+      app/
+      components/
+      features/
+        auth/
+        dashboard/
+        pos/
+        inventory/
+        barcode/
+        invoices/
+        customers/
+        suppliers/
+        reports/
+        staff/
+        settings/
+      styles/
+      assets/
+    shared/
+      schemas/
+      types/
+      permissions/
+      money/
+      constants/
+  tests/
+    unit/
+    integration/
+    e2e/
+    fixtures/
+  resources/
+    icons/
+    print-templates/
+  docs/
+    architecture.md
+    data-model.md
+    security.md
+    printing-and-hardware.md
+    backup-and-restore.md
+    user-guide.md
+    release-process.md
+  package.json
+  package-lock.json
+  electron-builder.yml
+  vite.config.ts
+  tsconfig.json
+  README.md
+  LICENSE (choose explicitly)
+  .gitignore
+Keep renderer modular, repositories persistence-only, service/domain functions testable, no giant files combining app concerns. Typed IPC examples: auth.login/logout/lock; inventory.search/createVariant/receiveStock/adjustStock; billing.quote/checkout/getInvoice/return; printers.list/test/preview/submit; labels.generate/print; reports.query/export; backup.create/list/restore; users.create/reset/deactivate. Allowlist operations, validate input and output DTO, return structured errors, sanitize messages.
+10. GitHub Actions and Windows installer
+Developer workflow: Ubuntu, install compatible Node LTS, npm ci, npm run dev, npm run lint, npm run typecheck, npm test, npm run test:e2e, npm run build. Document any Linux build dependencies (native module toolchain and Electron display/runtime). For headless Electron UI tests use Xvfb if required.
+
+CI on pull request and push main: Linux runner checkout, pinned supported Node, npm ci with lockfile, native rebuild, lint/typecheck, unit and integration tests, renderer build, Electron E2E smoke via Xvfb. Windows job independently npm ci, native Electron ABI rebuild, smoke test and package NSIS x64. Cache npm downloads, not platform-dependent node_modules. Upload installer as a workflow artifact for main builds. Use actual Windows runner for Windows native dependencies and smoke tests. Windows installer name LalitaPOS-Setup-{version}-x64.exe. Optional Linux AppImage artifact for debug/development. Do not require developer to run Windows locally before sourcing installer, but actual customer hardware must be validated on Windows.
+
+Release workflow triggers semantic version tag vX.Y.Z; validate tag matches package version; rerun checks; package Windows installer; generate SHA-256 checksum; attach to GitHub Release, using minimal job permissions (contents: write only when publishing). Keep user database outside install directory so upgrades preserve data. NSIS uninstall should not silently remove business data; destructive cleanup only explicitly requested. Add upgrade/migration smoke test from previous supported DB schema, back up before migration. Windows unsigned installer can trigger reputation/security warnings; document it honestly, support code-signing certificate via GitHub secrets when available, never embed certificates/tokens in repo. Signing and automatic updating optional later, no forced remote execution. For live deployment pin/review actual action versions and dependencies; use Dependabot (or equivalent review) and lockfile. Build commands and workflow must be executable, not pseudocode. README instructions for GitHub push, Actions artifacts and tag release.
+
+References:
+- https://www.electronjs.org/docs/latest/api/web-contents/ (printer discovery, print options, PDF APIs)
+- https://docs.github.com/en/actions/concepts/runners/github-hosted-runners (hosted Windows/Linux)
+- https://www.electron.build/docs/nsis/ (NSIS packaging; consult stable-version documentation appropriate to installed version)
+- https://www.electron.build/docs/github-actions/ (CI workflow concepts; consult stable-version documentation)
+11. Implementation milestones and definition of done
+1. Foundation: initialize repo, Electron/React, UI theme, migrations, development commands, first-run wizard, login, session, permissions, account isolation. Functional dashboard shell, avoid fake metrics.
+2. Inventory: CRUD, size/color matrix, stable barcodes, inbound stock, stock ledger, search, import wizard.
+3. Billing: cart, money/tax engine, authorization, atomic checkout, payment recording, invoice details, returns/credit notes, daily summary.
+4. Print system: printer discovery, printable HTML/CSS, receipt and label studio, PDF, presets/custom sizes and test print. Verify each layout with PDF previews; actual hardware validation separately.
+5. Admin/reporting: staff management, business and tax settings, sales reports, stock valuation, GST-related exports, audit.
+6. Excel/backup: scoped workbook export, scheduled snapshot, retention, full installation restore, error handling; cloud folder configurable.
+7. Production polish: demo isolation, accessibility, responsive UI, failure states, thorough tests, native packaging CI and documentation.
+Acceptance tests:
+- Create two shops on one PC. Sign into Shop A admin, add footwear model with sizes 6–10 and two colors; stock and barcodes distinct. Add biller.
+- Log out and sign into Shop A biller: can find/scan variant and create bill; cannot edit product, open cost/profit, change branding/tax, manage staff, bulk label print, or read backup files through IPC. Direct unauthorized IPC rejected.
+- Sell variants with cash and split payment; inventory decreases exactly once; invoice, payments, movements and immutable snapshots persist after restart. Double submission produces one invoice; checkout fails atomically when stock insufficient.
+- Logout, login Shop B admin: no Shop A customers/catalog/invoices/settings/reports/logs/export. Verify direct malicious cross-shop ID request and stale responses denied. Return to A and verify original data unchanged.
+- Generate barcode labels on roll and A4 grid, custom dimensions; PDF page size and barcode quiet zones verified; barcode decodes to correct variant. Print error retains sale and supports reprint.
+- Test bill previews for thermal 58 and 80 mm, portable custom size, A4/A5; long item names, many lines, Hindi shop name/font, print page breaks, realistic margins. Print through installed system driver on actual Windows hardware before claiming compatibility.
+- Test discounts, inclusive/exclusive GST, intra/inter-state tax fixtures based on explicitly configured rules, rounding, FY boundary, sequence uniqueness, returns, invoice snapshot unchanged after edit.
+- Export one shop workbook with workbook sheets/values verified against DB. Open/lock workbook, backup/export again: no corruption, last good file preserved. Simulate unavailable backup folder; clear failure in UI; restore a verified snapshot into fresh test installation, check counts/checksum/integrity and other shop isolation.
+- Verify keyboard-only checkout, minimum screen width, light/dark theme, no errors on empty state, printer offline, backup failure, wrong password.
+- CI Linux passes, Windows package job produces EXE and checksum; install/start/login/checkout smoke on Windows (automated where possible), manual printer testing documented. Verify upgrade retains app data. Release assets attached correctly.
+- Never leave a fake button, hardcoded tax rate, unimplemented security or backup flow labelled functional. Document known limits explicitly.
+12. Instructions to Codex
+Treat the preceding document as the source of truth. First inspect the repository and existing files, then write a short implementation plan and maintain milestone checklist. Start with the foundation; keep builds working after each milestone. Implement actual data persistence and business logic before polishing dashboards. Run tests and fix failures. Add README and all config files. Provide clean source code, no hardcoded real shop credentials or production personal data. Use synthetic fixtures. If a required tool or driver is unavailable, implement the well-defined abstraction and testable PDF/mock-spooler path, label the unverified hardware dependency, and do not fabricate test results. Keep assumptions in docs; request clarification if a decision materially changes data isolation, tax policy or hardware behavior. End with actual commands, test results, limitations, installer CI instructions and next steps. Do not require a paid backend for v1.

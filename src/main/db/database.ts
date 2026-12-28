@@ -1,0 +1,32 @@
+import Database from "better-sqlite3";
+import { readFileSync, existsSync, copyFileSync, chmodSync } from "node:fs";
+import { join } from "node:path";
+export type DB = Database.Database;
+export function openDatabase(path: string, migrationDir: string): DB {
+  // Before opening/migrating, preserve all SQLite sidecars together when present.
+  if (path !== ":memory:" && existsSync(path)) {
+    const prior = new Database(path);
+    const version = prior.pragma("user_version", { simple: true });
+    if (version === 0) {
+      prior.pragma("wal_checkpoint(TRUNCATE)");
+      copyFileSync(path, `${path}.pre-migration`);
+    }
+    prior.close();
+  }
+  const db = new Database(path);
+  if (path !== ":memory:") chmodSync(path, 0o600);
+  db.pragma("journal_mode = WAL");
+  db.pragma("foreign_keys = ON");
+  db.pragma("busy_timeout = 5000");
+  const version = Number(db.pragma("user_version", { simple: true }));
+  if (version > 1) {
+    db.close();
+    throw new Error("Database is newer than this application");
+  }
+  if (version < 1)
+    db.transaction(() => {
+      db.exec(readFileSync(join(migrationDir, "001.sql"), "utf8"));
+      db.pragma("user_version = 1");
+    })();
+  return db;
+}
