@@ -90,7 +90,21 @@ jobs:
       - run: bash scripts/mac-helper.sh build
       - run: npm run native:electron
       - run: npm run test:e2e
-      - run: npm run package:mac
+      - name: Package macOS DMG
+        shell: bash
+        run: |
+          set -euo pipefail
+          # Missing GitHub secrets expand to empty strings. Builder resolves an
+          # empty certificate path to the repository directory.
+          if [[ -z "${CSC_LINK:-}" ]]; then
+            if [[ -n "${CSC_KEY_PASSWORD:-}${APPLE_ID:-}${APPLE_APP_SPECIFIC_PASSWORD:-}${APPLE_TEAM_ID:-}" ]]; then
+              echo "::error::Set MAC_CSC_LINK to use macOS signing or notarization credentials."
+              exit 1
+            fi
+            unset CSC_LINK CSC_KEY_PASSWORD APPLE_ID APPLE_APP_SPECIFIC_PASSWORD APPLE_TEAM_ID
+            echo "::warning::Building without a Developer ID certificate or notarization."
+          fi
+          npm run package:mac
         env:
           CSC_LINK: ${{ secrets.MAC_CSC_LINK }}
           CSC_KEY_PASSWORD: ${{ secrets.MAC_CSC_KEY_PASSWORD }}
