@@ -1,39 +1,29 @@
-# Release process
+# Desktop releases
 
-Target: Windows 10/11 x64; development: Node 24 on Ubuntu. Electron and npm dependencies are exact-pinned. CI caches npm downloads, never native node_modules across OS/ABI.
+Pushes and pull requests run Linux and Windows checks. Linux checks TypeScript, lint, unit and database tests, Python mock printer tests and the Electron workflow under Xvfb. Windows tests the application and uploads a Windows installer on main. Each runner installs dependencies with Node 24 and npm ci, then rebuilds native modules for Electron after Node tests.
 
-`ci.yml` checks Linux lint/typecheck/domain tests/build, rebuilds native dependencies for Electron, and runs Playwright Electron under Xvfb. Windows independently installs, tests, rebuilds native modules, runs the desktop workflow, and packages NSIS. Installer/checksum artifact is uploaded only after those steps pass.
+## Publish
 
-`release.yml` triggers on a semantic version-shaped tag, compares it to package.json, runs Windows checks and creates a draft release with installer and SHA-256. Only that job requests contents:write. Optional signing secrets are passed as environment values, never committed. Publishing the draft is a separate release decision.
+1. Review the main CI results and test clean installation, upgrade, data preservation, backup restore and physical peripherals before distribution. Release builds run independently of CI.
+2. Commit matching versions in package.json and package-lock.json. Protect main and release tags and restrict access to signing secrets.
+3. Push a matching stable tag such as `v0.1.0`, or run **Native desktop release** from main or the matching tag with that version including the v. Manual execution from main can create the tag at the selected commit. An existing tag must point to that commit.
 
-Local Windows packaging:
+**Both triggers publish publicly on public repositories.** Only the final job requests repository write access. It waits for both native jobs, checks for both nonempty files, creates SHA256SUMS.txt and publishes the files with generated notes. Check downloaded files together with `sha256sum -c SHA256SUMS.txt`.
 
-```powershell
-npm ci
-npm test
-npm run native:electron
-npm run test:e2e
-npm run package:win
-```
+- `Billing-Setup-0.1.0-win-x64.exe` is an NSIS installer without the Python helper.
+- `Billing-0.1.0-mac-arm64.dmg` includes the PyInstaller helper and libusb. Verification mounts the image, checks ARM64 binaries and runs an offline rendering and USB backend self-test. The desktop UI still uses system print queues.
 
-Expected name: `LalitaPOS-Setup-{version}-x64.exe`. NSIS allows a chosen installation directory. Application data is outside the install directory and uninstall does not silently delete it. Optional `npm run package:linux` builds AppImage. The current workspace has not executed Windows packaging, installer installation/upgrade or GitHub workflows.
+## Signing and local builds
 
-Before production: finish the specified modules; review dependency advisories; review pinned Actions SHAs; test clean Windows install, upgrade and uninstall with persisted data; validate migrations from every supported schema; verify OS permissions and signing; test all intended physical printers/scanners; perform backup/restore and failure-injection exercises. Only schema 1 exists now, so there is no prior released migration fixture. No automatic updater is shipped.
+Configure GitHub Actions secrets CSC_LINK and CSC_KEY_PASSWORD for Windows. Use MAC_CSC_LINK and MAC_CSC_KEY_PASSWORD for macOS Developer ID signing and APPLE_ID, APPLE_APP_SPECIFIC_PASSWORD and APPLE_TEAM_ID for notarization. Without credentials these workflows permit unsigned builds. OS security controls may block installation.
 
-For a new GitHub repository, replace the example URL with your repository URL, then run:
+On each native machine run `npm ci`, `npm test`, `npm run native:electron` and `npm run test:e2e`. On Windows run `npm run package:win`. On Apple Silicon use a Python 3.12 virtual environment and Homebrew, then run the following from the project root.
 
 ```sh
-git add .
-git commit -m "Add initial offline POS implementation"
-git remote add origin https://github.com/YOUR-ACCOUNT/YOUR-REPOSITORY.git
-git push -u origin main
+brew install libusb
+python -m pip install -r printing/requirements.txt
+python -m unittest discover -s printing -v
+bash scripts/mac-helper.sh build
+npm run package:mac
+bash scripts/mac-helper.sh verify "$(node -p 'require("./package.json").version')"
 ```
-
-After reviewing a successful Actions run, download `windows-installer` from that run's Artifacts section. To create the draft release for this version:
-
-```sh
-git tag v0.1.0
-git push origin v0.1.0
-```
-
-The agent initialized Git locally but did not commit, add a remote, push code, create tags or publish a release.

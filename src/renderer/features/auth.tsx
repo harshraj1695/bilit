@@ -1,3 +1,4 @@
+import { OwnerTools } from "./shop";
 import { useState } from "react";
 import { Footprints, ShieldCheck } from "lucide-react";
 import { call } from "../api";
@@ -164,6 +165,7 @@ export function AuthScreen({
             {setup ? "Create shop" : "Sign in"}
           </button>
         </Form>
+        {initialized && !adding && <OwnerTools recover />}
         {initialized && (
           <button
             className="text-button"

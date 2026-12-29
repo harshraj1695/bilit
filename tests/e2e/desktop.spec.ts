@@ -50,7 +50,77 @@ test("desktop setup, inventory, checkout, logout and restart persistence", async
     await expect(
       page.getByRole("heading", { name: "A clear view of your day" }),
     ).toBeVisible();
+    await page.getByRole("button", { name: "Printer & scanner" }).click();
+    await page.getByLabel("Horizontal mm (+ right)").fill("1");
+    await page.getByRole("button", { name: "Preview test" }).click();
+    const target = page.frameLocator('iframe[title="Calibration preview"]');
+    await expect(target.locator("strong")).toHaveText("LP260129");
+    await expect(target.locator("svg")).toHaveCount(1);
+    await expect(target.locator("main")).toHaveCSS("transform", /matrix/);
+    await app.evaluate(({ dialog }, path) => {
+      dialog.showSaveDialog = async () => ({ canceled: false, filePath: path });
+    }, resolve("test-results/calibration.pdf"));
+    await page.getByRole("button", { name: "Test PDF" }).click();
+    await expect(
+      page.getByText("saved locally", { exact: true }),
+    ).toBeVisible();
+    await page.getByRole("button", { name: "Save calibration" }).click();
+    await expect(page.getByText(/Calibration saved/)).toBeVisible();
+    await page.getByRole("button", { name: "Start scanning" }).click();
+    for (const value of ["LP260129", "lp260129", "LP260129"]) {
+      await page.keyboard.type(value);
+      await page.keyboard.press(value === "lp260129" ? "Tab" : "Enter");
+    }
+    await expect(page.getByText(/2 matched · 1 mismatched/)).toBeVisible();
+    await page
+      .getByRole("combobox", { name: "Document" })
+      .selectOption("labels");
+    await expect(page.getByLabel("Horizontal mm (+ right)")).toHaveValue("0");
+    await page
+      .getByRole("combobox", { name: "Document" })
+      .selectOption("receipt");
+    await expect(page.getByLabel("Horizontal mm (+ right)")).toHaveValue("1");
     await page.getByRole("button", { name: "Inventory", exact: true }).click();
+    await page.getByRole("button", { name: "Import XLSX" }).click();
+    const Excel = (await import("exceljs")).default;
+    const book = new Excel.Workbook();
+    const sheet = book.addWorksheet("Catalog");
+    sheet.addRow([
+      "Article",
+      "Name",
+      "Brand",
+      "HSN",
+      "Size system",
+      "Sizes",
+      "Colors",
+      "Price INR",
+      "Cost INR",
+      "Opening pairs",
+      "Reorder",
+    ]);
+    sheet.addRow([
+      "IM1",
+      "Imported sandal",
+      "",
+      "",
+      "EU",
+      "45",
+      "Brown",
+      500,
+      200,
+      1,
+      0,
+    ]);
+    await page.getByLabel("Select XLSX").setInputFiles({
+      name: "catalog.xlsx",
+      mimeType:
+        "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+      buffer: Buffer.from(await book.xlsx.writeBuffer()),
+    });
+    await page
+      .getByRole("button", { name: "Import 1 articles" })
+      .click({ timeout: 10000 });
+    await expect(page.getByRole("table")).toContainText("Imported sandal");
     await page.getByRole("button", { name: "Add footwear" }).click();
     await page
       .getByLabel("Product name", { exact: true })
@@ -74,6 +144,11 @@ test("desktop setup, inventory, checkout, logout and restart persistence", async
     await expect(page.getByRole("dialog")).toContainText("000001");
     await page.getByRole("button", { name: "Preview", exact: true }).click();
     await expect(page.getByTitle("Receipt preview")).toBeVisible();
+    const receipt = page.frameLocator('iframe[title="Receipt preview"]');
+    await expect(receipt.locator("footer")).toContainText("Radhe Radhe");
+    await expect(receipt.locator("footer svg")).toHaveCount(2);
+    await expect(receipt.locator("header svg")).toHaveCount(1);
+    await expect(receipt.locator("footer")).toContainText("No refunds.");
     await page.getByRole("button", { name: "Close", exact: true }).click();
     await page.getByRole("button", { name: "Sign out / switch shop" }).click();
     await expect(
@@ -96,30 +171,34 @@ test("desktop setup, inventory, checkout, logout and restart persistence", async
       .click();
     await expect(page.getByRole("table")).toContainText("999.99");
     // Render the same code-owned document HTML through Electron's real PDF engine.
-    for (const [width, height] of [
+    for (const [width, height, grid = 0] of [
       [58, 250],
       [80, 250],
       [148, 210],
       [210, 297],
       [50, 30],
+      [210, 297, 1],
     ]) {
       const document = await page.evaluate(
-        async ({ width, height }) => {
+        async ({ width, height, grid }) => {
           const invoices = await window.pos.invoices({});
           const variants = await window.pos.search({ query: "" });
           if (!invoices.ok || !variants.ok)
             throw new Error("Fixture unavailable");
           return window.pos.document({
-            kind: width === 50 ? "labels" : "receipt",
+            kind: grid || width === 50 ? "labels" : "receipt",
             invoiceId: invoices.data[0].id,
             variantIds: [variants.data[0].id],
-            widthMm: width,
-            heightMm: height,
-            copies: 1,
+            widthMm: grid ? 50 : width,
+            heightMm: grid ? 30 : height,
+            grid: grid
+              ? { gap: 2, margin: 5, start: 27, outline: true }
+              : undefined,
+            copies: grid ? 2 : 1,
             action: "preview",
           });
         },
-        { width, height },
+        { width, height, grid },
       );
       if (!document.ok || !document.data.html)
         throw new Error("Document generation failed");
@@ -148,13 +227,23 @@ test("desktop setup, inventory, checkout, logout and restart persistence", async
         }
       }, document.data.html);
       const pdf = Buffer.from(encoded, "base64");
+      if (grid) {
+        expect(document.data.html.match(/<article>/g)).toHaveLength(2);
+        expect(document.data.html.match(/<div><\/div>/g)).toHaveLength(26);
+        expect(pdf.toString("latin1").match(/\/Type\s*\/Page\b/g)).toHaveLength(
+          2,
+        );
+      }
       const box = /\/MediaBox\s*\[\s*0\s+0\s+([\d.]+)\s+([\d.]+)/.exec(
         pdf.toString("latin1"),
       );
       expect(box).not.toBeNull();
       expect(Math.abs(Number(box![1]) - (width * 72) / 25.4)).toBeLessThan(1);
       expect(Math.abs(Number(box![2]) - (height * 72) / 25.4)).toBeLessThan(1);
-      await writeFile(`test-results/document-${width}x${height}.pdf`, pdf);
+      await writeFile(
+        `test-results/document-${grid ? "grid-" : ""}${width}x${height}.pdf`,
+        pdf,
+      );
     }
     const security = await page.evaluate(async () => {
       const created = await window.pos.createUser({
@@ -170,11 +259,17 @@ test("desktop setup, inventory, checkout, logout and restart persistence", async
         password: "test-biller-password!",
       });
       return {
+        alignment: await window.pos.saveAlignment({
+          kind: "receipt",
+          printer: "",
+          alignment: { x: 0, y: 0, scale: 100 },
+        }),
         admin: await window.pos.dashboard({}),
         variants: await window.pos.search({ query: "" }),
         invoices: await window.pos.invoices({}),
       };
     });
+    expect(security.alignment.ok).toBe(false);
     expect(security.admin.ok).toBe(false);
     if (security.variants.ok)
       expect(security.variants.data[0]).not.toHaveProperty("cost_paise");

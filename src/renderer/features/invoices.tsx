@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useState, useEffect } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { call } from "../api";
 import { Field, Form, Modal, Notice } from "../components/ui";
@@ -80,6 +80,10 @@ export function InvoiceDetail({
   onClose: () => void;
 }) {
   const client = useQueryClient(),
+    [theme, setTheme] = useState(true),
+    [auto, setAuto] = useState(true),
+    [margin, setMargin] = useState(3),
+    [printer, choose] = useState(""),
     [width, setWidth] = useState(80),
     [height, setHeight] = useState(250),
     [html, setHtml] = useState(""),
@@ -88,16 +92,46 @@ export function InvoiceDetail({
     [quantities, setQuantities] = useState<Record<string, number>>({}),
     [reason, setReason] = useState(""),
     [sellable, setSellable] = useState(true),
+    [refund, setRefund] = useState<Input<"returnSale">["method"]>("cash"),
     [returnKey] = useState(crypto.randomUUID());
-  const render = async (action: Input<"document">["action"]) => {
+  const printers = useQuery({
+    queryKey: ["printers"],
+    queryFn: () => call("printers", {}),
+  });
+  const [saved, remember] = useState("");
+  useEffect(() => {
+    let live = true;
+    void call("printProfile", { kind: "receipt" })
+      .then((p) => {
+        if (live && p) {
+          remember(p.printer);
+          setWidth(p.width);
+          setHeight(p.height);
+          choose(p.printer);
+          setTheme(p.theme);
+          setAuto(p.auto);
+          setMargin(p.margin);
+        }
+      })
+      .catch(() => {});
+    return () => {
+      live = false;
+    };
+  }, []);
+  const render = async (action: Input<"document">["action"], quick = false) => {
     try {
       const result = await call("document", {
         kind: "receipt",
         invoiceId: invoice.id,
+        theme,
+        autoLength: auto,
+        margin,
+        printer: printer || undefined,
         widthMm: width,
         heightMm: height,
         copies: 1,
         action,
+        quick,
       });
       setStatus(result.status);
       setHtml(result.html ?? "");
@@ -143,26 +177,70 @@ export function InvoiceDetail({
         </tbody>
       </table>
       <div className="form-grid">
+        <Field label="Receipt design">
+          <select
+            value={theme ? "devotional" : "plain"}
+            onChange={(e) => setTheme(e.target.value === "devotional")}
+          >
+            <option value="devotional">Radha Krishna · 3-day exchange</option>
+            <option value="plain">Classic · shop footer</option>
+          </select>
+        </Field>
         <Field label="Paper preset">
           <select
-            value={`${width}x${height}`}
+            value={auto ? width + "x250" : width + "x" + height}
             onChange={(e) => {
               const [w, h] = e.target.value.split("x").map(Number);
               setWidth(w);
               setHeight(h);
+              setAuto(h === 250);
             }}
           >
-            <option value="58x250">58 mm roll</option>
-            <option value="80x250">80 mm roll</option>
+            {[48, 50, 58, 60, 76, 80, 100, 110].map((w) => (
+              <option key={w} value={w + "x250"}>
+                {w} mm roll
+              </option>
+            ))}
+            <option value="105x148">A6</option>
             <option value="148x210">A5</option>
             <option value="210x297">A4</option>
-            <option value={`${width}x${height}`}>Custom</option>
+            <option value="216x279">Letter</option>
+            <option hidden value={auto ? width + "x250" : width + "x" + height}>
+              Custom
+            </option>
           </select>
         </Field>
+        <Field label="Printer">
+          <select value={printer} onChange={(e) => choose(e.target.value)}>
+            <option value="">System default</option>
+            {printers.data?.map((p) => (
+              <option key={p.name} value={p.name}>
+                {p.displayName || p.name}
+              </option>
+            ))}
+          </select>
+        </Field>
+        <Field label="Margin mm">
+          <input
+            type="number"
+            min={0}
+            max={10}
+            value={margin}
+            onChange={(e) => setMargin(Number(e.target.value))}
+          />
+        </Field>
+        <label className="check">
+          <input
+            type="checkbox"
+            checked={auto}
+            onChange={(e) => setAuto(e.target.checked)}
+          />
+          Fit roll length to bill
+        </label>
         <Field label="Width mm">
           <input
             type="number"
-            min={25}
+            min={36}
             max={216}
             value={width}
             onChange={(e) => setWidth(Number(e.target.value))}
@@ -171,6 +249,7 @@ export function InvoiceDetail({
         <Field label="Height mm">
           <input
             type="number"
+            disabled={auto}
             min={15}
             max={1000}
             value={height}
@@ -178,7 +257,32 @@ export function InvoiceDetail({
           />
         </Field>
       </div>
+      {theme && <p>Exchange only within 3 days of purchase. No refunds.</p>}
       <div className="actions">
+        {admin && (
+          <Form
+            onSubmit={async () => {
+              await call("savePrinter", {
+                kind: "receipt",
+                printer,
+                width,
+                height,
+                theme,
+                auto,
+                margin,
+              });
+              remember(printer);
+              setStatus("Printer settings saved");
+            }}
+          >
+            <button>Save shop print settings</button>
+          </Form>
+        )}
+        {saved && saved === printer && (
+          <button type="button" onClick={() => void render("print", true)}>
+            Quick print to {saved}
+          </button>
+        )}
         <button onClick={() => void render("preview")}>Preview</button>
         <button onClick={() => void render("pdf")}>Export PDF</button>
         <button className="primary" onClick={() => void render("print")}>
@@ -218,16 +322,26 @@ export function InvoiceDetail({
               key: returnKey,
               reason,
               items,
-              method: "cash",
+              method: refund,
             });
             setStatus(
-              `Credit note ${result.creditNote}: refund ${money(result.amountPaise)}. Record cash handed back manually.`,
+              `Credit note ${result.creditNote}: refund ${money(result.amountPaise)}. Record the ${refund} refund manually.`,
             );
             setReturning(false);
             await client.invalidateQueries();
           }}
         >
           <h3>Return against original sale</h3>
+          <Field label="Refund method">
+            <select
+              value={refund}
+              onChange={(e) => setRefund(e.target.value as typeof refund)}
+            >
+              {["cash", "upi", "card", "other"].map((m) => (
+                <option key={m}>{m}</option>
+              ))}
+            </select>
+          </Field>
           {invoice.items.map((i) => (
             <Field
               key={i.id}
@@ -263,7 +377,7 @@ export function InvoiceDetail({
             Return to sellable stock (uncheck for damaged items)
           </label>
           <button type="submit" className="primary">
-            Create credit note · cash refund
+            Create credit note · {refund} refund
           </button>
         </Form>
       )}

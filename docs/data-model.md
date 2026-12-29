@@ -1,6 +1,6 @@
 # Data model
 
-Migration 001 initializes schema version 1 (`PRAGMA user_version`). IDs are random UUIDs. Timestamps are UTC ISO strings. Invoice FY uses Asia/Kolkata and April–March boundaries. Sales use `YY-YY/000001`, credit notes use `CNYY-YY/000001`; each business/FY/series has its own counter. Exhaustion above six sequence digits is blocked.
+Migration 002 adds variant EAN-13, MRP in paise and category. Existing v1 installations get a pre-upgrade SQLite snapshot. Migration 001 initializes schema version 1 (`PRAGMA user_version`). IDs are random UUIDs. Timestamps are UTC ISO strings. Invoice FY uses Asia/Kolkata and April–March boundaries. Sales use `YY-YY/000001`, credit notes use `CNYY-YY/000001`; each business/FY/series has its own counter. Exhaustion above six sequence digits is blocked.
 
 - `installation_owners`: separate owner credential, no implicit business assignment.
 - `businesses`, `users`: unique shop code and business-local usernames; admin/biller roles.
@@ -18,4 +18,4 @@ Products, variants, users and invoices have `(business_id,id)` unique keys and t
 
 Stock ledger reconciliation: sum `stock_movements.quantity` by business/variant must equal `stock_balances.quantity`. Opening stock, receipts, adjustments, sale decrements and sellable returns all add movements transactionally. Damaged returns do not add sellable stock; damaged inventory is recorded in return items but does not yet have a separate balance/valuation ledger.
 
-Full v1 tax, supplier/customer directories, purchasing documents, shift, templates and backup scheduling tables are not present yet. Their absence is not represented as empty operational modules.
+Schema 3 adds contacts, purchase references, tax configuration and sales snapshots, printer profiles and hashed owner recovery. Scheduled backup configuration is installation-local outside SQLite.

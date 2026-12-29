@@ -121,6 +121,43 @@ export class Auth {
     }
     this.db.prepare("DELETE FROM login_attempts WHERE key=?").run(key);
   }
+  async issue(i: Input<"issueCode">) {
+    await this.owner(i.owner);
+    const code = randomUUID(),
+      digest = await hash(code);
+    this.db
+      .prepare(
+        "INSERT OR REPLACE INTO recovery SELECT id,? FROM installation_owners WHERE username=?",
+      )
+      .run(digest, i.owner.username);
+    return { code };
+  }
+  async recover(i: Input<"recover">) {
+    const row = this.db
+      .prepare(
+        "SELECT o.id,r.digest FROM installation_owners o JOIN recovery r ON r.owner_id=o.id WHERE o.username=?",
+      )
+      .get(i.username) as { id: string; digest: string } | undefined;
+    await this.verify("recover:" + i.username, row?.digest, i.code);
+    if (!row) throw new AppError("AUTH", "Invalid code");
+    const encoded = await hash(i.password);
+    this.db.transaction(() => {
+      if (
+        !this.db
+          .prepare("DELETE FROM recovery WHERE owner_id=? AND digest=?")
+          .run(row.id, row.digest).changes
+      )
+        deny();
+      this.db
+        .prepare("UPDATE installation_owners SET password_hash=? WHERE id=?")
+        .run(encoded, row.id);
+      this.db
+        .prepare("DELETE FROM login_attempts WHERE key=?")
+        .run("owner:" + i.username);
+    })();
+    this.logout();
+    return { ok: true };
+  }
   async owner(credentials: { username: string; password: string }) {
     const row = this.db
       .prepare("SELECT password_hash FROM installation_owners WHERE username=?")

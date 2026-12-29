@@ -1,3 +1,5 @@
+import { alignment } from "./hardware";
+import { extra, destination, taxes, type ExtraOutputs } from "./operations";
 import { z } from "zod";
 const text = z.string().trim().min(1).max(160);
 const id = z.uuid();
@@ -26,7 +28,27 @@ const payment = z
     reference: z.string().max(100).default(""),
   })
   .strict();
+const product = z
+  .object({
+    name: text,
+    article: text,
+    brand: z.string().max(100),
+    hsn: z.string().max(12),
+    sizeSystem: z.enum(["UK/India", "EU", "US", "CM", "custom"]),
+    sizes: z.array(text).min(1).max(30),
+    colors: z.array(text).min(1).max(20),
+    pricePaise: paise,
+    costPaise: paise,
+    openingStock: z.number().int().min(0).max(100000),
+    reorderPoint: z.number().int().min(0).max(100000),
+  })
+  .strict();
 export const schemas = {
+  ...extra,
+  report: z
+    .object({ from: z.iso.date(), to: z.iso.date() })
+    .strict()
+    .refine((i) => i.from <= i.to),
   status: z.object({}).strict(),
   setup: z
     .object({ owner: z.object({ username: text, password }).strict(), shop })
@@ -34,24 +56,47 @@ export const schemas = {
   login: credentials.extend({ businessCode: text }).strict(),
   logout: z.object({}).strict(),
   createShop: z.object({ owner: credentials, shop }).strict(),
-  search: z.object({ query: z.string().max(100) }).strict(),
-  createProduct: z
+  workbookSyncStatus: z.object({}).strict(),
+  configureWorkbook: z.object({ disable: z.boolean() }).strict(),
+  editVariant: z
     .object({
-      name: text,
-      article: text,
-      brand: z.string().max(100),
-      hsn: z.string().max(12),
-      sizeSystem: z.enum(["UK/India", "EU", "US", "CM", "custom"]),
-      sizes: z.array(text).min(1).max(30),
-      colors: z.array(text).min(1).max(20),
-      pricePaise: paise,
-      costPaise: paise,
-      openingStock: z.number().int().min(0).max(100000),
-      reorderPoint: z.number().int().min(0).max(100000),
+      id,
+      price: paise,
+      mrp: paise.nullable(),
+      hsn: z
+        .string()
+        .regex(/^(?:\d{4}(?:\d{2}){0,2})?$/)
+        .optional(),
+      category: z.string().trim().max(80),
+      ean: z
+        .string()
+        .regex(/^\d{13}$/)
+        .refine(
+          (code) =>
+            [...code].reduce(
+              (sum, d, i) => sum + Number(d) * (i % 2 ? 3 : 1),
+              0,
+            ) %
+              10 ===
+            0,
+        )
+        .nullable(),
+      active: z.boolean(),
+      reorder: z.number().int().min(0).max(100000),
     })
     .strict(),
+  search: z
+    .object({
+      includeInactive: z.boolean().optional(),
+      offset: z.number().int().nonnegative().optional(),
+      query: z.string().max(100),
+    })
+    .strict(),
+  createProduct: product,
+  importRows: z.object({ rows: z.array(product).min(1).max(500) }).strict(),
   stock: z
     .object({
+      supplier: z.uuid().optional(),
       variantId: id,
       quantity: z
         .number()
@@ -61,17 +106,20 @@ export const schemas = {
         .refine((n) => n !== 0),
       costPaise: paise,
       reason: text,
+      expected: z.number().int().nonnegative().optional(),
       kind: z.enum(["receipt", "adjustment"]),
     })
     .strict(),
   quote: z
     .object({
+      destination: destination.optional(),
       items: z.array(cartLine).min(1).max(200),
       orderDiscountPaise: paise,
     })
     .strict(),
   checkout: z
     .object({
+      destination: destination.optional(),
       key: id,
       items: z.array(cartLine).min(1).max(200),
       orderDiscountPaise: paise,
@@ -131,6 +179,20 @@ export const schemas = {
       heightMm: z.number().min(15).max(1000),
       copies: z.number().int().min(1).max(100),
       action: z.enum(["preview", "pdf", "print"]),
+      theme: z.boolean().optional(),
+      autoLength: z.boolean().optional(),
+      margin: z.number().min(0).max(10).optional(),
+      grid: z
+        .object({
+          gap: z.number().min(0).max(15),
+          margin: z.number().min(0).max(25),
+          start: z.number().int().min(1).max(100),
+          outline: z.boolean(),
+        })
+        .strict()
+        .optional(),
+      testAlignment: alignment.optional(),
+      quick: z.boolean().optional(),
       printer: z.string().max(200).optional(),
     })
     .strict(),
@@ -154,6 +216,11 @@ export type Session = {
   generation: string;
 };
 export type Variant = {
+  hsn?: string;
+  ean?: string | null;
+  mrp?: number | null;
+  category?: string;
+  active?: number;
   id: string;
   name: string;
   article: string;
@@ -176,6 +243,7 @@ export type QuoteLine = {
   totalPaise: number;
 };
 export type Quote = {
+  tax?: z.infer<typeof taxes>;
   lines: QuoteLine[];
   grossPaise: number;
   discountPaise: number;
@@ -203,6 +271,7 @@ export type InvoiceItem = {
   returned: number;
 };
 export type Invoice = InvoiceSummary & {
+  tax?: z.infer<typeof taxes>;
   seller: { name: string; address: string; mobile: string; footer: string };
   items: InvoiceItem[];
   payments: { method: string; amount_paise: number; reference: string }[];
@@ -214,13 +283,24 @@ export type Profile = {
   footer: string;
   discountLimitBps: number;
 };
-export type Outputs = {
+export type Outputs = ExtraOutputs & {
+  report: {
+    sales: number;
+    refunds: number;
+    margin: number;
+    stock: number;
+    payments: { method: string; amount: number }[];
+  };
   status: { initialized: boolean };
   setup: { ok: true };
   login: Session;
   logout: { ok: true };
   createShop: { ok: true };
+  workbookSyncStatus: { state: string; path: string };
+  configureWorkbook: { state: string; path: string };
+  editVariant: { ok: true };
   search: Variant[];
+  importRows: { count: number };
   createProduct: { count: number };
   stock: { ok: true };
   quote: Quote;

@@ -8,7 +8,7 @@ SQLite uses foreign keys, WAL, a busy timeout, business-qualified foreign keys, 
 
 Checkout revalidates available stock, prices, discounts and payments in one synchronous transaction. It allocates the fiscal invoice number, saves seller/customer/item/cost snapshots, payments, stock decrement, movement and audit event. Idempotency compares both key and normalized request contents. Printing occurs after commit and cannot roll back or duplicate a sale. Partial returns use cumulative proportional rounding so all partial refunds sum exactly to the original discounted line total.
 
-Money uses integer paise. Proportional allocation uses BigInt and largest remainder, with original line order breaking ties. Weighted-average stock cost rounds half-up to one paise per pair. Current runtime sales are explicitly non-GST; tax utility fixtures are synthetic configured arithmetic examples, not statutory tax rates.
+Money uses integer paise. Proportional allocation uses BigInt and largest remainder, with original line order breaking ties. Weighted-average stock cost rounds half-up to one paise per pair. GST is opt-in with shop-entered rates; tax utility fixtures are synthetic configured arithmetic examples, not statutory tax rates.
 
 Print documents are generated from escaped values and fixed code-owned templates. SVG Code 128 labels use bwip-js. Dedicated hidden sandboxed Electron windows render PDFs and submit native print jobs. Queue submission is not physical output confirmation.
 

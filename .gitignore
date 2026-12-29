@@ -7,3 +7,8 @@ playwright-report/
 *.db-*
 *.sqlite*
 .env*
+__pycache__/
+printing/build/
+printing/dist/
+printing/*.spec
+.venv/

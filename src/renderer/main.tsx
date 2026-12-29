@@ -1,3 +1,6 @@
+import { Hardware } from "./features/hardware";
+import { Directory } from "./features/shop";
+import { Report } from "./features/report";
 import React, { useCallback, useEffect, useState } from "react";
 import { createRoot } from "react-dom/client";
 import {
@@ -45,11 +48,14 @@ const routes = [
   { id: "dashboard", label: "Overview", icon: LayoutDashboard, admin: true },
   { id: "pos", label: "New sale", icon: ShoppingBag, admin: false },
   { id: "inventory", label: "Inventory", icon: Boxes, admin: true },
+  { id: "hardware", label: "Printer & scanner", icon: Barcode, admin: true },
   { id: "barcode", label: "Barcode studio", icon: Barcode, admin: true },
   { id: "invoices", label: "Sales history", icon: Receipt, admin: false },
   { id: "staff", label: "Staff accounts", icon: Users, admin: true },
+  { id: "reports", label: "Reports", icon: Receipt, admin: true },
   { id: "audit", label: "Audit history", icon: History, admin: true },
   { id: "data", label: "Exports & backups", icon: Database, admin: true },
+  { id: "directory", label: "Contacts", icon: Users, admin: true },
   { id: "settings", label: "Settings", icon: Settings, admin: true },
 ];
 function App() {
@@ -57,7 +63,7 @@ function App() {
     [route, setRoute] = useState("dashboard"),
     [dirty, setDirty] = useState(false),
     [invoice, setInvoice] = useState<Invoice | null>(null),
-    [dark, setDark] = useState(false);
+    [dark, setDark] = useState(() => localStorage.getItem("theme") === "dark");
   const status = useQuery({
     queryKey: ["status"],
     queryFn: () => call("status", {}),
@@ -74,6 +80,7 @@ function App() {
   }, [reset]);
   useEffect(() => {
     document.documentElement.dataset.theme = dark ? "dark" : "light";
+    localStorage.setItem("theme", document.documentElement.dataset.theme);
   }, [dark]);
   useEffect(() => {
     if (!session) return;
@@ -221,18 +228,25 @@ function App() {
             <Dashboard newSale={() => navigate("pos")} />
           )}
           {route === "pos" && (
-            <POS onCartChange={cartChange} onInvoice={setInvoice} />
+            <POS
+              admin={admin}
+              onCartChange={cartChange}
+              onInvoice={setInvoice}
+            />
           )}
           {route === "inventory" && admin && <InventoryScreen />}
+          {route === "hardware" && admin && <Hardware />}
           {route === "barcode" && admin && <BarcodeStudio />}
           {route === "invoices" && <InvoiceHistory onInvoice={setInvoice} />}
           {route === "staff" && admin && <Staff />}
+          {route === "directory" && admin && <Directory />}
           {route === "settings" && admin && <ShopSettings />}
           {route === "data" && admin && <DataScreen />}
+          {route === "reports" && admin && <Report />}
           {route === "audit" && admin && <Audit />}
         </main>
         <footer className="app-footer">
-          Lalita POS 0.1.0 · Development release · Non-GST billing
+          Lalita POS 0.1.0 · Development release
         </footer>
       </div>
       {invoice && (

@@ -12,7 +12,7 @@ The CSP denies remote connections and script sources. Window creation/navigation
 
 ## Recovery
 
-An authenticated shop admin can reset another user's password through the validated `resetUser` API (the staff reset UI is pending). Another active admin can recover a shop account. There is currently no forgotten installation-owner recovery code flow and no owner shop-password reset bypass. Keep owner credentials in a secure password manager and test backups. Restoring a known full backup restores its original account credentials; it does not create new credentials. Losing all admin/owner passwords is an explicitly unresolved recovery limitation, not an invitation to hidden master access.
+Shop admins can reset staff passwords. To prepare for forgotten installation-owner credentials, open Exports & backups → Owner recovery & daily backups and generate a code using owner credentials. Keep it private. Only the Argon2id digest is stored. Generating a replacement revokes the previous code. On the login screen choose Recover installation owner and enter username, code and a new password. A successful reset consumes the code and clears the owner lockout. Generate another code afterward. A full database restore also restores the credentials and recovery state of that snapshot. Owner recovery does not grant shop access.
 
 Full backups include password hashes and all shops and are currently unencrypted. Workbook export omits all credentials and redacts customer/reference fields unless explicitly opted in. A SHA-256 manifest detects accidental corruption but does not authenticate an attacker-controlled backup. Only restore trusted backups.
 

@@ -1,8 +1,8 @@
 # Lalita POS
 
-Offline Electron desktop application for footwear retail, developed on Linux with Windows NSIS packaging workflows. Shop branding is configurable. SQLite is authoritative; Excel files are snapshots.
+Offline Electron desktop application for footwear retail, developed on Linux with Windows x64 and Apple Silicon packaging workflows. Shop branding is configurable. SQLite is authoritative; Excel files are snapshots.
 
-**Version 0.1.0 is an incremental development release, not the completed v1 specification.** Working non-GST sales and inventory workflows are implemented. GST business configuration, import, advanced printing, reporting and scheduled backups remain incomplete. See [milestones](docs/milestones.md) and [limitations](docs/limitations.md) before deployment. No hardware compatibility or successful Windows installer test is implied.
+**Version 0.1.0 is a development release.** Read [limitations](docs/limitations.md) before deployment. Windows hardware and GST compliance have not been validated.
 
 ## Run on Ubuntu
 
@@ -35,13 +35,11 @@ The Electron test creates an isolated temporary database and never touches produ
 
 Create installation-owner credentials and the first shop/admin. These are separate identities. Enter the shop code and admin credentials to sign in. There are no default accounts or seeded production records. Passwords require 12–128 characters. Add footwear in Inventory: a size/color matrix creates distinct stable variants and opening stock. Add staff accounts, then use New sale. F2 focuses scanning/search; F4 opens payment. Confirming checkout records payments, finalizes the invoice and changes stock atomically. Printing is a separate operation after the sale.
 
-The current billing mode is **non-GST only**. The unit-tested tax arithmetic utility is not an enabled GST invoicing system. Do not use this release for GST tax invoices.
+Non-GST is the default. The optional GST workflow covers standard sales with shop-entered HSN rates. See [user guide](docs/user-guide.md) for setup and scope.
 
-## Windows installers and releases
+## Installers and releases
 
-Push this repository to GitHub with `main` as the default branch. `.github/workflows/ci.yml` runs Linux checks and Electron E2E, then independently tests and packages on a Windows runner. Download the `windows-installer` artifact containing `LalitaPOS-Setup-0.1.0-x64.exe` and its SHA-256 file **after a successful run**. An authored workflow is not proof that it has passed.
-
-For a release, update `package.json` and the lockfile version together, commit, then push a matching semantic version tag such as `v0.1.0`. The release workflow validates the version, repeats checks, builds NSIS and creates a **draft** GitHub Release. Review the draft and complete Windows/manual hardware acceptance before publishing. Signing is optional through `CSC_LINK` and `CSC_KEY_PASSWORD` secrets. Unsigned installers may show Windows reputation warnings. No auto-updater or paid backend is required.
+GitHub Actions runs checks on pushes and pull requests. Successful main builds provide a Windows installer artifact. **Pushing a matching version tag such as `v0.1.0` publishes a release automatically** once both native builds pass. Manual dispatch also publishes. See the [release process](docs/release-process.md) for signing, testing and checksums.
 
 ## Documentation
 

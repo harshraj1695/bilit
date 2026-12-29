@@ -7,10 +7,12 @@ import type { Variant, Input, Invoice } from "../../shared/contracts";
 import { money, parseMoney } from "../../shared/money";
 type CartRow = { variant: Variant; quantity: number; discountPaise: number };
 export function POS({
+  admin,
   onCartChange,
   onInvoice,
 }: {
   onCartChange: (dirty: boolean) => void;
+  admin: boolean;
   onInvoice: (i: Invoice) => void;
 }) {
   const client = useQueryClient(),
@@ -20,11 +22,31 @@ export function POS({
     [pay, setPay] = useState(false),
     [customer, setCustomer] = useState(""),
     [method, setMethod] = useState<"cash" | "upi" | "card" | "other">("cash"),
+    [ref, setRef] = useState(""),
+    [splitRef, setSplitRef] = useState(""),
+    [splitMethod, setSplitMethod] = useState<"cash" | "upi" | "card" | "other">(
+      "upi",
+    ),
     [second, setSecond] = useState("0"),
     [tender, setTender] = useState(""),
     [key, setKey] = useState(crypto.randomUUID()),
     [message, setMessage] = useState(""),
     [holding, setHolding] = useState(false);
+  const people = useQuery({
+    queryKey: ["contacts", "customer", ""],
+    queryFn: () => call("contacts", { kind: "customer", query: "" }),
+    enabled: admin && pay,
+  });
+  const tax = useQuery({
+    queryKey: ["tax"],
+    queryFn: () => call("taxConfig", {}),
+  });
+  const [state, S] = useState(""),
+    [address, A] = useState(""),
+    [gstin, G] = useState("");
+  const destination = tax.data?.gstin
+    ? { state: state || tax.data.gstin.slice(0, 2), address, gstin }
+    : undefined;
   const search = useRef<HTMLInputElement>(null),
     pending = useRef(false);
   const items = cart.map((r) => ({
@@ -47,8 +69,9 @@ export function POS({
     queryFn: () => call("held", {}),
   });
   const quote = useQuery({
-    queryKey: ["quote", items, discount],
-    queryFn: () => call("quote", { items, orderDiscountPaise: discount }),
+    queryKey: ["quote", items, discount, destination],
+    queryFn: () =>
+      call("quote", { destination, items, orderDiscountPaise: discount }),
     enabled: items.length > 0,
     retry: false,
   });
@@ -92,9 +115,28 @@ export function POS({
     setCart([]);
     setOrderDiscount("0");
     setCustomer("");
+    S("");
+    A("");
+    G("");
     setSecond("0");
+    setRef("");
+    setSplitRef("");
     setTender("");
     setKey(crypto.randomUUID());
+  }
+  function cash(amount: number, split: number) {
+    return (
+      (method === "cash" ? amount - split : 0) +
+      (splitMethod === "cash" ? split : 0)
+    );
+  }
+  function change() {
+    try {
+      const delta = parseMoney(tender) - cash(total, parseMoney(second));
+      return (delta < 0 ? "Still due " : "Change ") + money(Math.abs(delta));
+    } catch {
+      return "Check the amounts";
+    }
   }
   const total = quote.data?.totalPaise ?? 0;
   return (
@@ -117,8 +159,19 @@ export function POS({
             value={query}
             onChange={(e) => setQuery(e.target.value)}
             onKeyDown={(e) => {
-              if (e.key === "Enter" && catalog.data?.length === 1)
-                add(catalog.data[0]);
+              if ((e.key === "Enter" || e.key === "Tab") && query.trim()) {
+                e.preventDefault();
+                const code = query.trim();
+                void call("search", { query: code })
+                  .then((rows) => {
+                    const match =
+                      rows.find((v) => v.barcode === code || v.ean === code) ??
+                      (rows.length === 1 ? rows[0] : null);
+                    if (match) add(match);
+                    else setMessage("Select a matching variant.");
+                  })
+                  .catch((err) => setMessage(err.message));
+              }
             }}
           />
           <Search size={18} />
@@ -269,7 +322,15 @@ export function POS({
             <span>{money(total)}</span>
           </div>
           <p className="muted small">
-            Non-GST billing · Payments recorded manually
+            {quote.data?.tax
+              ? "GST " +
+                money(
+                  quote.data.tax.lines.reduce(
+                    (n, t) => n + t.cgst + t.sgst + t.igst,
+                    0,
+                  ),
+                )
+              : "Payments recorded manually"}
           </p>
           {quote.error && (
             <p role="alert" className="error">
@@ -371,26 +432,35 @@ export function POS({
               if (pending.current) return;
               pending.current = true;
               try {
+                if (quote.error) throw quote.error;
                 const current = await call("quote", {
+                  destination,
                   items,
                   orderDiscountPaise: parseMoney(orderDiscount),
                 });
+                if (current.totalPaise !== total)
+                  throw Error("Total changed. Review payment again.");
                 const split = parseMoney(second);
                 if (split > current.totalPaise)
                   throw new Error("Split amount exceeds total");
                 const primary = current.totalPaise - split;
-                if (method === "cash" && tender && parseMoney(tender) < primary)
+                if (
+                  cash(current.totalPaise, split) > 0 &&
+                  tender &&
+                  parseMoney(tender) < cash(current.totalPaise, split)
+                )
                   throw new Error("Cash tendered is below cash payment");
                 const payments: Input<"checkout">["payments"] = [
-                  { method, amountPaise: primary, reference: "" },
+                  { method, amountPaise: primary, reference: ref },
                 ];
                 if (split)
                   payments.push({
-                    method: method === "upi" ? "cash" : "upi",
+                    method: splitMethod,
                     amountPaise: split,
-                    reference: "",
+                    reference: splitRef,
                   });
                 const invoice = await call("checkout", {
+                  destination,
                   key,
                   items,
                   orderDiscountPaise: parseMoney(orderDiscount),
@@ -407,6 +477,55 @@ export function POS({
             }}
           >
             <p className="payment-total">{money(total)}</p>
+            {quote.error && (
+              <Notice>Check the place of supply and buyer GSTIN.</Notice>
+            )}
+            {admin && (
+              <Field label="Saved customer">
+                <select
+                  defaultValue=""
+                  onChange={(e) => {
+                    const person = people.data?.find(
+                      (p) => p.id === e.target.value,
+                    );
+                    setCustomer(person?.name ?? "");
+                    A(person?.address ?? "");
+                    G(person?.gstin ?? "");
+                    S(person?.gstin.slice(0, 2) ?? "");
+                  }}
+                >
+                  <option value="">Walk-in</option>
+                  {people.data
+                    ?.filter((p) => p.active)
+                    .map((p) => (
+                      <option key={p.id} value={p.id}>
+                        {p.name} {p.mobile}
+                      </option>
+                    ))}
+                </select>
+              </Field>
+            )}
+            {destination && (
+              <>
+                <Field label="Place of supply (state code)">
+                  <input
+                    required
+                    maxLength={2}
+                    value={destination.state}
+                    onChange={(e) => S(e.target.value)}
+                  />
+                </Field>
+                <Field label="Buyer GSTIN if registered">
+                  <input
+                    value={gstin}
+                    onChange={(e) => G(e.target.value.toUpperCase())}
+                  />
+                </Field>
+                <Field label="Customer address">
+                  <input value={address} onChange={(e) => A(e.target.value)} />
+                </Field>
+              </>
+            )}
             <Field label="Customer name / mobile (optional)">
               <input
                 value={customer}
@@ -431,9 +550,30 @@ export function POS({
                 <option value="other">Other</option>
               </select>
             </Field>
-            <Field
-              label={`Split ${method === "upi" ? "cash" : "UPI"} amount ₹ (0 for single payment)`}
-            >
+            <Field label="Payment reference (optional, no card details)">
+              <input
+                value={ref}
+                maxLength={100}
+                onChange={(e) => {
+                  setRef(e.target.value);
+                  setKey(crypto.randomUUID());
+                }}
+              />
+            </Field>
+            <Field label="Second method">
+              <select
+                value={splitMethod}
+                onChange={(e) => {
+                  setSplitMethod(e.target.value as typeof splitMethod);
+                  setKey(crypto.randomUUID());
+                }}
+              >
+                {["cash", "upi", "card", "other"].map((m) => (
+                  <option key={m}>{m}</option>
+                ))}
+              </select>
+            </Field>
+            <Field label="Second amount ₹ (0 for single payment)">
               <input
                 value={second}
                 onChange={(e) => {
@@ -443,14 +583,30 @@ export function POS({
                 inputMode="decimal"
               />
             </Field>
-            {method === "cash" && (
-              <Field label="Cash tendered ₹ (optional)">
+            {Number(second) > 0 && (
+              <Field label="Second payment reference">
                 <input
-                  value={tender}
-                  onChange={(e) => setTender(e.target.value)}
-                  inputMode="decimal"
+                  maxLength={100}
+                  value={splitRef}
+                  onChange={(e) => {
+                    setSplitRef(e.target.value);
+                    setKey(crypto.randomUUID());
+                  }}
                 />
               </Field>
+            )}
+            {(method === "cash" ||
+              (splitMethod === "cash" && Number(second) > 0)) && (
+              <>
+                <Field label="Cash tendered ₹ (optional)">
+                  <input
+                    value={tender}
+                    onChange={(e) => setTender(e.target.value)}
+                    inputMode="decimal"
+                  />
+                </Field>
+                {tender && <Notice>{change()}</Notice>}
+              </>
             )}
             <button className="primary wide" type="submit">
               Confirm & create invoice

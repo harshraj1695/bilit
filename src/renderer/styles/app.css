@@ -857,3 +857,7 @@ dialog.overlay::backdrop {
   background: #10273580;
   backdrop-filter: blur(3px);
 }
+
+.sidebar {
+  overflow-y: auto;
+}

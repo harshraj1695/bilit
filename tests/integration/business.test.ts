@@ -1,7 +1,12 @@
 import { beforeEach, afterEach, it, expect } from "vitest";
 import { randomUUID } from "node:crypto";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import ExcelJS from "exceljs";
 import { openDatabase, type DB } from "../../src/main/db/database";
 import { Application } from "../../src/main/services/application";
+import { configureWorkbook } from "../../src/main/services/workbook-sync";
 let db: DB, app: Application;
 const owner = { username: "device-owner", password: "test-owner-password!" };
 const shop = {
@@ -213,6 +218,46 @@ it("computes weighted average stock cost", async () => {
   expect((await app.invoke("search", { query: v.barcode }))[0].cost_paise).toBe(
     5250,
   );
+});
+
+it("keeps the configured three-sheet workbook in sync after inventory and sales", async () => {
+  const [v] = await catalog();
+  const folder = await mkdtemp(join(tmpdir(), "lalita-workbook-sync-"));
+  const path = join(folder, "shop.xlsx");
+  try {
+    expect((await configureWorkbook(app, path)).state).toBe("synced");
+    await app.invoke("stock", {
+      variantId: v.id,
+      quantity: 1,
+      costPaise: 6000,
+      reason: "Purchase",
+      kind: "receipt",
+    });
+    await app.invoke("checkout", {
+      key: randomUUID(),
+      items: [{ variantId: v.id, quantity: 2, discountPaise: 0 }],
+      orderDiscountPaise: 0,
+      customer: "",
+      payments: [{ method: "cash", amountPaise: 20002, reference: "" }],
+    });
+
+    const book = new ExcelJS.Workbook();
+    await book.xlsx.readFile(path);
+    expect(book.worksheets.map((sheet) => sheet.name)).toEqual([
+      "Inventory",
+      "Sales",
+      "Current_Inventory",
+    ]);
+    const inventory = book.getWorksheet("Inventory")!;
+    const sales = book.getWorksheet("Sales")!;
+    const current = book.getWorksheet("Current_Inventory")!;
+    expect(inventory.rowCount).toBe(4); // Header and three stock movements.
+    expect(sales.rowCount).toBe(2); // Header and finalized sale line.
+    expect(current.getRow(2).getCell(10).value).toBe(2);
+    expect((await app.invoke("workbookSyncStatus", {})).state).toBe("synced");
+  } finally {
+    await rm(folder, { recursive: true, force: true });
+  }
 });
 
 it("rolls back every checkout side effect when a write fails mid-transaction", async () => {

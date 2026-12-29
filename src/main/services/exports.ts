@@ -27,7 +27,7 @@ export async function exportWorkbook(
         {
           ...app.billing.profile(),
           business_id: s.businessId,
-          schema_version: 1,
+          schema_version: 3,
           exported_at: new Date().toISOString(),
           personal_data: includePersonalData ? "included" : "redacted",
         },
@@ -47,6 +47,26 @@ export async function exportWorkbook(
         return r;
       });
     }
+    result.Purchases = app.db
+      .prepare(
+        "SELECT p.source_id,m.created_at,m.variant_id,m.quantity,m.cost_paise,p.contact_id FROM purchases p JOIN stock_movements m ON m.source_id=p.source_id AND m.business_id=p.business_id WHERE p.business_id=?",
+      )
+      .all(s.businessId) as Record<string, unknown>[];
+    if (includePersonalData)
+      for (const kind of ["supplier", "customer"])
+        result[kind === "supplier" ? "Suppliers" : "Customers"] = app.db
+          .prepare("SELECT * FROM contacts WHERE business_id=? AND kind=?")
+          .all(s.businessId, kind) as Record<string, unknown>[];
+    result.GST_Sales = app.db
+      .prepare(
+        "SELECT i.invoice_no,i.created_at,json_extract(j.value,'$.hsn') hsn,json_extract(j.value,'$.bps') rate_bps,json_extract(j.value,'$.taxable') taxable_paise,json_extract(j.value,'$.cgst') cgst_paise,json_extract(j.value,'$.sgst') sgst_paise,json_extract(j.value,'$.igst') igst_paise FROM tax_sales t JOIN invoices i ON i.business_id=t.business_id AND i.id=t.invoice_id,json_each(t.snapshot,'$.lines') j WHERE t.business_id=?",
+      )
+      .all(s.businessId) as Record<string, unknown>[];
+    result.HSN_Summary = app.db
+      .prepare(
+        "SELECT json_extract(j.value,'$.hsn') hsn,json_extract(j.value,'$.bps') rate_bps,sum(json_extract(j.value,'$.taxable')) taxable_paise,sum(json_extract(j.value,'$.cgst')) cgst_paise,sum(json_extract(j.value,'$.sgst')) sgst_paise,sum(json_extract(j.value,'$.igst')) igst_paise FROM tax_sales t,json_each(t.snapshot,'$.lines') j WHERE t.business_id=? GROUP BY 1,2",
+      )
+      .all(s.businessId) as Record<string, unknown>[];
     result.Variants_Stock = app.db
       .prepare(
         "SELECT v.*,s.quantity,s.cost_paise FROM variants v JOIN stock_balances s ON s.business_id=v.business_id AND s.variant_id=v.id WHERE v.business_id=?",
@@ -98,6 +118,9 @@ export async function backupInstallation(
   owner: { username: string; password: string },
 ) {
   await app.auth.owner(owner);
+  return snapshot(app, directory);
+}
+export async function snapshot(app: Application, directory: string) {
   const destination = join(
     directory,
     `lalita-backup-${new Date().toISOString().replaceAll(":", "-")}-${randomUUID().slice(0, 8)}`,
@@ -115,7 +138,7 @@ export async function backupInstallation(
       {
         format: "lalita-full-installation",
         version: 1,
-        schema: 1,
+        schema: 3,
         createdAt: new Date().toISOString(),
         sha256: digest,
         encrypted: false,

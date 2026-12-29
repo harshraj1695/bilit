@@ -8,7 +8,7 @@ import { AppError } from "../auth/auth";
 const manifestSchema = z.object({
   format: z.literal("lalita-full-installation"),
   version: z.literal(1),
-  schema: z.literal(1),
+  schema: z.union([z.literal(1), z.literal(2), z.literal(3)]),
   sha256: z.string().regex(/^[a-f0-9]{64}$/),
   encrypted: z.literal(false),
 });
@@ -40,7 +40,9 @@ export async function stageRestore(directory: string, destination: string) {
           "BACKUP",
           "Backup database failed integrity validation",
         );
-      if (candidate.pragma("user_version", { simple: true }) !== 1)
+      if (
+        candidate.pragma("user_version", { simple: true }) !== manifest.schema
+      )
         throw new AppError("BACKUP", "Unsupported backup schema");
       const tables = candidate
         .prepare("SELECT name FROM sqlite_master WHERE type='table'")

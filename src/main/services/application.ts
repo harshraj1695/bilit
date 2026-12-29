@@ -1,3 +1,6 @@
+import { shopOperation } from "./shop";
+import { report } from "./reports";
+import { refresh, status } from "./workbook-sync";
 import { validateOutput } from "../../shared/outputs";
 import { randomUUID } from "node:crypto";
 import type { DB } from "../db/database";
@@ -25,11 +28,42 @@ export class Application {
   ): Promise<Outputs[K]> {
     const input = schemas[operation].parse(raw);
     // The switch establishes a finite operation allowlist; each service owns authorization.
-    const result = await this.dispatch(operation, input);
-    return validateOutput(operation, result);
+    const shop = [
+      "login",
+      "stock",
+      "createProduct",
+      "checkout",
+      "returnSale",
+      "editVariant",
+      "importRows",
+    ].includes(operation);
+    const result = this.dispatch(operation, input);
+    const value = await result;
+    if (shop) {
+      const id =
+        operation === "login"
+          ? (value as Outputs["login"]).businessId
+          : this.auth.session().businessId;
+      await refresh(this, id).catch(() => {});
+    }
+    return validateOutput(operation, value);
   }
   private dispatch(operation: Operation, input: Input<Operation>): unknown {
     switch (operation) {
+      case "recover":
+        return this.auth.recover(input as Input<"recover">);
+      case "issueCode":
+        return this.auth.issue(input as Input<"issueCode">);
+      case "contacts":
+      case "saveContact":
+      case "taxConfig":
+      case "saveTax":
+      case "addRate":
+      case "getAlignment":
+      case "saveAlignment":
+      case "savePrinter":
+      case "printProfile":
+        return shopOperation(this, operation, input);
       case "status":
         return this.auth.status();
       case "setup":
@@ -40,8 +74,34 @@ export class Application {
         return this.auth.logout();
       case "createShop":
         return this.auth.createShop(input as Input<"createShop">);
+      case "workbookSyncStatus":
+        return status(this);
+      case "editVariant":
+        return this.inventory.edit(input as Input<"editVariant">);
       case "search":
         return this.inventory.search(input as Input<"search">);
+      case "importRows": {
+        this.auth.session(true);
+        const { rows } = input as Input<"importRows">;
+        if (
+          rows.reduce((n, r) => n + r.sizes.length * r.colors.length, 0) > 5000
+        )
+          throw new AppError("LIMIT", "Maximum 5000 variants per batch");
+        return this.db.transaction(() => ({
+          count: rows.reduce((n, row, index) => {
+            try {
+              return n + this.inventory.create(row).count;
+            } catch {
+              throw new AppError(
+                "IMPORT",
+                "Row " +
+                  (index + 2) +
+                  " failed. Check for an existing article or duplicate size/color. No rows imported.",
+              );
+            }
+          }, 0),
+        }))();
+      }
       case "createProduct":
         return this.inventory.create(input as Input<"createProduct">);
       case "stock":
@@ -107,6 +167,12 @@ export class Application {
         })();
         return { ok: true };
       }
+      case "report":
+        return report(
+          this.db,
+          this.auth.session(true).businessId,
+          input as Input<"report">,
+        );
       case "dashboard": {
         const s = this.auth.session(true);
         const today = new Intl.DateTimeFormat("en-CA", {

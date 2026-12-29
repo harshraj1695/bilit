@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import type { DB } from "../db/database";
 import { Auth, AppError, deny } from "../auth/auth";
+import { applyTax } from "./shop";
 import { Inventory } from "./inventory";
 import type {
   Input,
@@ -28,12 +29,12 @@ export class Billing {
     private auth: Auth,
     private inventory: Inventory,
   ) {}
-  private variant(s: Session, id: string): Row {
+  private variant(s: Session, id: string, historical = false): Row {
     const row = this.db
       .prepare(
-        "SELECT v.*,p.name,b.quantity,b.cost_paise FROM variants v JOIN products p ON p.business_id=v.business_id AND p.id=v.product_id JOIN stock_balances b ON b.business_id=v.business_id AND b.variant_id=v.id WHERE v.business_id=? AND v.id=? AND v.active=1",
+        "SELECT v.*,p.name,b.quantity,b.cost_paise FROM variants v JOIN products p ON p.business_id=v.business_id AND p.id=v.product_id JOIN stock_balances b ON b.business_id=v.business_id AND b.variant_id=v.id WHERE v.business_id=? AND v.id=? AND (v.active=1 OR ?=1)",
       )
-      .get(s.businessId, id) as Row | undefined;
+      .get(s.businessId, id, Number(historical)) as Row | undefined;
     if (!row) throw new AppError("NOT_FOUND", "Variant not found");
     return row;
   }
@@ -98,11 +99,13 @@ export class Billing {
         ))
     )
       deny("Discount exceeds biller limit; an admin must complete this sale");
+    const tax = applyTax(this.db, s.businessId, lines, input.destination);
     return {
+      tax,
       lines,
       grossPaise,
       discountPaise,
-      totalPaise: net - input.orderDiscountPaise,
+      totalPaise: lines.reduce((sum, l) => sum + l.totalPaise, 0),
     };
   }
   private number(s: Session, series: string): string {
@@ -170,6 +173,22 @@ export class Billing {
           quote.totalPaise,
           new Date().toISOString(),
         );
+      if (quote.tax) {
+        if (
+          !input.destination ||
+          !this.profile().address.trim() ||
+          ((input.destination.gstin ||
+            input.destination.state !== quote.tax.seller.slice(0, 2)) &&
+            (!input.customer.trim() || !input.destination.address))
+        )
+          throw new AppError(
+            "GST",
+            "Confirm place of supply and seller address. Enter customer name and address for interstate or registered sales.",
+          );
+        this.db
+          .prepare("INSERT INTO tax_sales VALUES(?,?,?)")
+          .run(s.businessId, id, JSON.stringify(quote.tax));
+      }
       for (const line of quote.lines) {
         const v = this.variant(s, line.variantId);
         this.db
@@ -259,6 +278,16 @@ export class Billing {
       customer: row.customer,
       created_at: row.created_at,
       cashier: row.cashier,
+      tax:
+        JSON.parse(
+          (
+            this.db
+              .prepare(
+                "SELECT snapshot FROM tax_sales WHERE business_id=? AND invoice_id=?",
+              )
+              .get(s.businessId, row.id) as { snapshot: string } | undefined
+          )?.snapshot ?? "null",
+        ) ?? undefined,
       seller: JSON.parse(row.seller_json) as Profile,
       items,
       payments,
@@ -341,7 +370,7 @@ export class Billing {
               )
               .get(s.businessId, r.itemId) as { cost_paise: number }
           ).cost_paise;
-          const current = this.variant(s, r.item.variant_id);
+          const current = this.variant(s, r.item.variant_id, true);
           const average = roundRatio(
             BigInt(current.quantity) * BigInt(current.cost_paise) +
               BigInt(r.quantity) * BigInt(cost),

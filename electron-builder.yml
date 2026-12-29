@@ -12,7 +12,7 @@ win:
   target:
     - target: nsis
       arch: [x64]
-  artifactName: LalitaPOS-Setup-${version}-${arch}.${ext}
+  artifactName: Billing-Setup-${version}-win-${arch}.${ext}
 nsis:
   oneClick: false
   allowToChangeInstallationDirectory: true
@@ -20,3 +20,13 @@ nsis:
 linux:
   target: AppImage
   category: Office
+mac:
+  category: public.app-category.business
+  target:
+    - target: dmg
+      arch: [arm64]
+  artifactName: Billing-${version}-mac-${arch}.${ext}
+  hardenedRuntime: true
+  extraResources:
+    - from: printing/dist/pos-print
+      to: pos-print

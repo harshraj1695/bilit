@@ -1,3 +1,4 @@
+import { responses, taxes } from "./operations";
 import { z } from "zod";
 import type { Operation, Outputs } from "./contracts";
 const str = z.string(),
@@ -18,6 +19,11 @@ const variant = z
     name: str,
     article: str,
     brand: str,
+    ean: str.nullable().optional(),
+    mrp: num.nullable().optional(),
+    hsn: str.optional(),
+    category: str.optional(),
+    active: num.optional(),
     sku: str,
     barcode: str,
     size_system: str,
@@ -42,6 +48,7 @@ const summary = z
 const invoice = summary
   .extend({
     seller: profile,
+    tax: taxes.optional(),
     items: z.array(
       z
         .object({
@@ -66,6 +73,7 @@ const invoice = summary
   .strict();
 const status = z.object({ status: str }).strict();
 export const outputSchemas: Record<Operation, z.ZodType> = {
+  ...responses,
   status: z.object({ initialized: z.boolean() }).strict(),
   setup: ok,
   login: z
@@ -80,11 +88,16 @@ export const outputSchemas: Record<Operation, z.ZodType> = {
     .strict(),
   logout: ok,
   createShop: ok,
+  workbookSyncStatus: z.object({ state: str, path: str }).strict(),
+  configureWorkbook: z.object({ state: str, path: str }).strict(),
+  editVariant: ok,
   search: z.array(variant),
+  importRows: z.object({ count: num }).strict(),
   createProduct: z.object({ count: num }).strict(),
   stock: ok,
   quote: z
     .object({
+      tax: taxes.optional(),
       lines: z.array(
         z
           .object({
@@ -105,6 +118,15 @@ export const outputSchemas: Record<Operation, z.ZodType> = {
   invoices: z.array(summary),
   invoice,
   returnSale: z.object({ creditNote: str, amountPaise: num }).strict(),
+  report: z
+    .object({
+      sales: num,
+      refunds: num,
+      margin: num,
+      stock: num,
+      payments: z.array(z.object({ method: str, amount: num }).strict()),
+    })
+    .strict(),
   dashboard: z
     .object({
       salesPaise: num,

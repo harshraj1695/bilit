@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { randomUUID, randomInt } from "node:crypto";
 import type { DB } from "../db/database";
 import { Auth, AppError } from "../auth/auth";
 import type { Input, Variant, Session } from "../../shared/contracts";
@@ -9,13 +9,52 @@ export class Inventory {
     private auth: Auth,
   ) {}
   search(input: Input<"search">): Variant[] {
-    const s = this.auth.session();
+    const s = this.auth.session(!!input.includeInactive);
     const rows = this.db
       .prepare(
-        `SELECT v.id,p.name,p.article,p.brand,v.sku,v.barcode,v.size_system,v.size_label,v.color,v.price_paise,v.reorder_point,b.quantity ${s.role === "admin" ? ",b.cost_paise" : ""} FROM variants v JOIN products p ON p.business_id=v.business_id AND p.id=v.product_id JOIN stock_balances b ON b.business_id=v.business_id AND b.variant_id=v.id WHERE v.business_id=? AND v.active=1 AND (instr(lower(p.name||' '||p.article||' '||p.brand||' '||v.sku||' '||v.barcode),lower(?))>0) ORDER BY (v.barcode=?) DESC,p.name,v.size_label LIMIT 500`,
+        `SELECT v.id,v.active,v.category,v.mrp,v.ean,p.hsn,p.name,p.article,p.brand,v.sku,v.barcode,v.size_system,v.size_label,v.color,v.price_paise,v.reorder_point,b.quantity ${s.role === "admin" ? ",b.cost_paise" : ""} FROM variants v JOIN products p ON p.business_id=v.business_id AND p.id=v.product_id JOIN stock_balances b ON b.business_id=v.business_id AND b.variant_id=v.id WHERE v.business_id=? AND (v.active=1 OR ?=1) AND (instr(lower(p.name||' '||p.article||' '||p.brand||' '||v.sku||' '||v.barcode||' '||coalesce(v.ean,'')||' '||v.color||' '||v.size_label||' '||v.category),lower(?))>0) ORDER BY (v.barcode=? OR coalesce(v.ean,'')=?) DESC,p.name,v.size_label,v.rowid LIMIT 500 OFFSET ?`,
       )
-      .all(s.businessId, input.query, input.query);
+      .all(
+        s.businessId,
+        Number(!!input.includeInactive),
+        input.query,
+        input.query,
+        input.query,
+        input.offset ?? 0,
+      );
     return rows as Variant[];
+  }
+  edit(i: Input<"editVariant">) {
+    const s = this.auth.session(true);
+    return this.db.transaction(() => {
+      if (i.mrp !== null && i.price > i.mrp)
+        throw new AppError("PRICE", "Selling price exceeds MRP");
+      if (
+        !this.db
+          .prepare(
+            "UPDATE variants SET price_paise=?,mrp=?,category=?,ean=?,active=?,reorder_point=? WHERE business_id=? AND id=?",
+          )
+          .run(
+            i.price,
+            i.mrp,
+            i.category,
+            i.ean,
+            Number(i.active),
+            i.reorder,
+            s.businessId,
+            i.id,
+          ).changes
+      )
+        throw new AppError("NOT_FOUND", "Variant not found");
+      if (i.hsn !== undefined)
+        this.db
+          .prepare(
+            "UPDATE products SET hsn=? WHERE business_id=? AND id=(SELECT product_id FROM variants WHERE business_id=? AND id=?)",
+          )
+          .run(i.hsn, s.businessId, s.businessId, i.id);
+      this.auth.audit(s, "variant.edited", i.id);
+      return { ok: true };
+    })();
   }
   create(input: Input<"createProduct">) {
     const s = this.auth.session(true);
@@ -34,7 +73,18 @@ export class Inventory {
       for (const size of input.sizes)
         for (const color of input.colors) {
           const id = randomUUID();
-          const code = `L${id.replaceAll("-", "").slice(0, 20).toUpperCase()}`;
+          // Code 128 can encode digit pairs compactly on narrow thermal stock.
+          let code: string;
+          do {
+            code = "L" + String(randomInt(1_000_000_000_000)).padStart(12, "0");
+          } while (
+            this.db
+              .prepare(
+                "SELECT 1 FROM variants WHERE business_id=? AND barcode=?",
+              )
+              .get(s.businessId, code)
+          );
+
           this.db
             .prepare(
               "INSERT INTO variants(id,business_id,product_id,sku,barcode,size_system,size_label,color,price_paise,reorder_point) VALUES(?,?,?,?,?,?,?,?,?,?)",
@@ -103,6 +153,8 @@ export class Inventory {
         .get(s.businessId, input.variantId) as
         { quantity: number; cost_paise: number } | undefined;
       if (!current) throw new AppError("NOT_FOUND", "Variant not found");
+      if (input.expected !== undefined && current.quantity !== input.expected)
+        throw new AppError("STOCK", "Stock changed. Refresh and recount.");
       if (input.kind === "receipt" && input.quantity < 0)
         throw new AppError("VALIDATION", "Stock receipts must be positive");
       const next = current.quantity + input.quantity;
@@ -121,12 +173,27 @@ export class Inventory {
           "UPDATE stock_balances SET quantity=?,cost_paise=? WHERE business_id=? AND variant_id=?",
         )
         .run(next, cost, s.businessId, input.variantId);
+      const source = randomUUID();
+      if (input.supplier) {
+        if (
+          input.kind !== "receipt" ||
+          !this.db
+            .prepare(
+              "SELECT id FROM contacts WHERE business_id=? AND id=? AND kind='supplier' AND active=1",
+            )
+            .get(s.businessId, input.supplier)
+        )
+          throw new AppError("SUPPLIER", "Choose an active supplier");
+        this.db
+          .prepare("INSERT INTO purchases VALUES(?,?,?,?)")
+          .run(s.businessId, input.supplier, source, input.reason);
+      }
       this.movement(
         s,
         input.variantId,
         input.quantity,
         input.kind,
-        randomUUID(),
+        source,
         input.kind === "receipt" ? input.costPaise : cost,
         input.reason,
       );

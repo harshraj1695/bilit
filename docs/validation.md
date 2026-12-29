@@ -34,3 +34,15 @@ During testing, duplicate dialog accessibility roles were found and fixed. Nativ
 GitHub-hosted Linux/Windows workflows, Windows EXE build/install/upgrade/uninstall, code signing, real print queue submission, physical output/scanner decoding, cloud upload verification, Hindi font coverage, full keyboard-only/minimum-width/high-DPI acceptance, large-data performance, disk-full/locked-workbook/crash-boundary restore failure matrix, previous released-schema migration and all unfinished v1 modules.
 
 GitHub workflow actions are pinned to commits resolved from v6 release tags. This establishes immutable references, not proof of completed hosted CI or an exhaustive action source audit.
+
+## 29 December follow-up
+
+All 21 tests in five Vitest files passed, including a schema 1 upgrade with a readable snapshot, workbook refresh, rollback on duplicate article import, EAN validation, inactive stock, stale count rejection and margin after a refund. Lint, strict typechecking and the production build passed. The Linux Electron workflow also passed with XLSX file selection and import before the existing sale, restart and PDF checks. The lazy ExcelJS bundle exceeds Vite's default chunk warning threshold. The Windows installer and physical hardware remain unverified.
+
+## Schema 3 follow-up
+
+Linux lint, typecheck and build passed. All 24 Vitest tests and the Electron workflow passed. Added coverage for effective HSN rules, missing rates, historical GST reprints, contact and printer isolation, one-use owner recovery, retention selection and actual scheduled files on temporary storage. The Windows hardware script remains unexecuted. This does not establish GST compliance, Windows installation success, output quality or scanner compatibility.
+
+## Printer and scanner follow-up
+
+The Linux Electron workflow verified offset persistence, receipt/label separation, rejection of biller calibration writes, test PDF generation and simulated HID comparisons with Enter and Tab. A temporary ZXing decoder read LP260129 from a Poppler raster of the calibration PDF at 203 dpi. A legacy 21-character sample failed software decoding at 203 dpi and passed at 300 and 600 dpi. A new compact inventory sample on 50 × 30 mm media decoded to the exact printed SKU at all three resolutions. These are sample measurements. The VM exposed no printer queues or USB scanner, so physical validation remains open.
