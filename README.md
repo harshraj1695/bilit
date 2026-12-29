@@ -2,7 +2,7 @@
 
 Offline Electron desktop application for footwear retail, developed on Linux with Windows x64 and Apple Silicon packaging workflows. Shop branding is configurable. SQLite is authoritative; Excel files are snapshots.
 
-**Version 0.1.0 is a development release.** Read [limitations](docs/limitations.md) before deployment. Windows hardware and GST compliance have not been validated.
+**Version 0.1.1 is a development release.** Read [limitations](docs/limitations.md) before deployment. Windows hardware and GST compliance have not been validated.
 
 ## Run on Ubuntu
 
@@ -39,7 +39,7 @@ Non-GST is the default. The optional GST workflow covers standard sales with sho
 
 ## Installers and releases
 
-GitHub Actions runs checks on pushes and pull requests. Successful main builds provide a Windows installer artifact. **Pushing a matching version tag such as `v0.1.0` publishes a release automatically** once both native builds pass. Manual dispatch also publishes. See the [release process](docs/release-process.md) for signing, testing and checksums.
+Download the Windows x64 EXE and Apple Silicon DMG from [GitHub Releases](https://github.com/harshraj1695/bilit/releases). **A push to main publishes a new package version automatically** after checks and both builds pass. See the [release process](docs/release-process.md) for tags, signing and checksums.
 
 ## Documentation
 

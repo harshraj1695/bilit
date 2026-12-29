@@ -1,17 +1,17 @@
 # Desktop releases
 
-Pushes and pull requests run Linux and Windows checks. Linux checks TypeScript, lint, unit and database tests, Python mock printer tests and the Electron workflow under Xvfb. Windows tests the application and uploads a Windows installer on main. Each runner installs dependencies with Node 24 and npm ci, then rebuilds native modules for Electron after Node tests.
+Open [GitHub Releases](https://github.com/harshraj1695/bilit/releases) and expand **Assets** under the desired tag. Download the EXE or DMG directly.
 
 ## Publish
 
-1. Review the main CI results and test clean installation, upgrade, data preservation, backup restore and physical peripherals before distribution. Release builds run independently of CI.
-2. Commit matching versions in package.json and package-lock.json. Protect main and release tags and restrict access to signing secrets.
-3. Push a matching stable tag such as `v0.1.0`, or run **Native desktop release** from main or the matching tag with that version including the v. Manual execution from main can create the tag at the selected commit. An existing tag must point to that commit.
+1. Review changes and test installation, upgrades, data preservation and peripherals before merging. Protect main and release tags and restrict access to signing secrets.
+2. Set a new stable version in package.json and package-lock.json together. For example, use `npm version patch --no-git-tag-version` for the next patch.
+3. Push to main. Desktop CI runs Linux checks, then calls Native desktop release to build both installers in parallel. Once both pass, the final job creates the matching tag and publishes the release. Reusing a completed version leaves its files unchanged. Builds remain available in Actions.
 
-**Both triggers publish publicly on public repositories.** Only the final job requests repository write access. It waits for both native jobs, checks for both nonempty files, creates SHA256SUMS.txt and publishes the files with generated notes. Check downloaded files together with `sha256sum -c SHA256SUMS.txt`.
+The release workflow also accepts a matching vX.Y.Z tag push or manual dispatch from main or that tag. An existing tag must point to the build commit for new publication. Pull requests do not publish. Only the publishing job uses write access. Check downloaded files together with `sha256sum -c SHA256SUMS.txt`.
 
-- `Billing-Setup-0.1.0-win-x64.exe` is an NSIS installer without the Python helper.
-- `Billing-0.1.0-mac-arm64.dmg` includes the PyInstaller helper and libusb. Verification mounts the image, checks ARM64 binaries and runs an offline rendering and USB backend self-test. The desktop UI still uses system print queues.
+- `Billing-Setup-0.1.1-win-x64.exe` is an NSIS installer without the Python helper.
+- `Billing-0.1.1-mac-arm64.dmg` includes the PyInstaller helper and libusb. Verification mounts the image, checks ARM64 binaries and runs an offline rendering and USB backend self-test. The desktop UI still uses system print queues.
 
 ## Signing and local builds
 
